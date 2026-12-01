@@ -17,9 +17,10 @@ async function cats(){
  for(let t=Date.parse(start);t<=Date.parse(end);t+=7*day){
   const from=iso(t),to=iso(Math.min(t+6*day,Date.parse(end)));let total=0;
   for(let page=1;page===1||(page-1)*120<total;page++){
-   await wait();const response=await fetch('https://afad-api-shiba.catsys.jp/log/action/list',{method:'POST',redirect:'error',signal:AbortSignal.timeout(60000),headers:{apiKey:token,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({actionDateTime:`${from} - ${to}`,clientId:'8',row:'120',page:String(page)})});
+   const apiDate=s=>s.replace(/^(\d{4})-(\d{2})-(\d{2})$/,'$1年$2月$3日');
+   await wait();const response=await fetch('https://afad-api-shiba.catsys.jp/log/action/list',{method:'POST',redirect:'error',signal:AbortSignal.timeout(60000),headers:{apiKey:token,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({actionDateTime:`${apiDate(from)} - ${apiDate(to)}`,clientId:'8',row:'120',page:String(page)})});
    if(!response.ok)throw Error(`CATS HTTP ${response.status}`);
-   const data=await response.json();if(data.errors&&Object.keys(data.errors).length)throw Error(`CATS validation error code ${data.code}`);
+   const data=await response.json();if(data.errors&&Object.keys(data.errors).length)throw Error(`CATS validation error code ${data.code}: ${JSON.stringify(data.errors).split(token).join('[REDACTED]').slice(0,800)}`);
    if(!Array.isArray(data.params?.logs)||!Number.isSafeInteger(Number(data.params.totalNum)))throw Error('CATS invalid shape');
    total=Number(data.params.totalNum);if(total<0||total>100000)throw Error('CATS unsafe count');
    if(data.params.logs.length!==Math.min(120,total-(page-1)*120))throw Error('CATS incomplete page');
