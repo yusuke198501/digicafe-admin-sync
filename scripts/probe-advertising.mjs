@@ -13,7 +13,7 @@ const wait=()=>new Promise(r=>setTimeout(r,1200));
 const number=v=>{const n=Number(v);if(v==null||v===''||!Number.isFinite(n)||n<0)throw Error('Invalid amount');return n;};
 async function cats(){
  const token=process.env.CATS_API_TOKEN;if(!token)throw Error('CATS_API_TOKEN missing');
- const seen=new Set(),groups=new Map();let fetched=0;
+ const groups=new Map();let fetched=0;
  for(let t=Date.parse(start);t<=Date.parse(end);t+=7*day){
   const from=iso(t),to=iso(Math.min(t+6*day,Date.parse(end)));let total=0;
   for(let page=1;page===1||(page-1)*120<total;page++){
@@ -26,7 +26,10 @@ async function cats(){
    if(data.params.logs.length!==Math.min(120,total-(page-1)*120))throw Error('CATS incomplete page');
    for(const l of data.params.logs){
     if(String(l.clientId)!=='8'||!l.actionId)throw Error('CATS advertiser or action ID mismatch');
-    const id=`${l.clientId}:${l.actionId}`;if(seen.has(id))throw Error('CATS duplicate action');seen.add(id);fetched++;
+    // Live responses repeat actionId within a single page. It is not a
+    // globally unique conversion key. Count API rows, validate page totals,
+    // and persist date partitions rather than upserting on actionId alone.
+    fetched++;
     if(!String(l.contentName).includes('デジカフェ'))continue;
     const date=String(l.actionDateTime).slice(0,10).replaceAll('/','-');if(date<from||date>to)throw Error('CATS date mismatch');
     const key=JSON.stringify([date,String(l.contentId),String(l.partnerId),String(l.siteId),l.status]);
