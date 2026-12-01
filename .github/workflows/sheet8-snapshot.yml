@@ -100,7 +100,7 @@ jobs:
           retention-days: 7
       - name: Read-only fetch diagnostics
         if: ${{ inputs.fetch_diagnostics }}
-        run: node scripts/diagnose-sheet8-fetch.js
+        run: powershell -NoProfile -File scripts/runner-health.ps1
         env:
           LOG_ACCOUNT: ${{ secrets.LOG_ACCOUNT }}
           LOG_PASSWORD: ${{ secrets.LOG_PASSWORD }}
@@ -133,3 +133,4 @@ jobs:
             $env:Path = (Join-Path $env:ProgramFiles 'GitHub CLI') + ';' + $env:Path
           }
           gh workflow run payment-points-sync.yml --repo $env:GITHUB_REPOSITORY --ref main --field "timestamp=$env:PAYMENT_TIMESTAMP" --field "probe=$env:PAYMENT_PROBE"
+
