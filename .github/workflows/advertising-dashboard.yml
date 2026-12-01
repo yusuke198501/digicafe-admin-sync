@@ -1,0 +1,40 @@
+name: DC advertising dashboard sync
+on:
+  schedule:
+    - cron: '15 * * * *'
+  workflow_dispatch:
+    inputs:
+      month:
+        description: 'YYYY-MM (empty: current reporting month and previous month)'
+        type: string
+        required: false
+permissions:
+  contents: read
+concurrency:
+  group: advertising-dashboard
+  cancel-in-progress: false
+jobs:
+  sync:
+    runs-on: [self-hosted, Windows, X64, UF-0049]
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - name: Verify dedicated runner
+        run: |
+          if ($env:COMPUTERNAME -ne 'UF-0049') { throw 'This job must run on UF-0049.' }
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node scripts/sync-advertising-dashboard.mjs
+        env:
+          AD_MONTH: ${{ inputs.month }}
+          AD_DASHBOARD_SERVICE_TOKEN: ${{ secrets.AD_DASHBOARD_SERVICE_TOKEN }}
+          CATS_API_TOKEN: ${{ secrets.CATS_API_TOKEN }}
+          LOG_ACCOUNT: ${{ secrets.LOG_ACCOUNT }}
+          LOG_PASSWORD: ${{ secrets.LOG_PASSWORD }}
