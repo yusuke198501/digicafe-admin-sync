@@ -1,0 +1,17 @@
+name: UF-0049 ランナー状態診断
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: [self-hosted, Windows, X64, UF-0049]
+    timeout-minutes: 3
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: powershell -NoProfile -File scripts/runner-health.ps1
