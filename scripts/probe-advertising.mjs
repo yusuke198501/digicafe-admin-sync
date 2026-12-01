@@ -18,14 +18,14 @@ async function cats(){
   const from=iso(t),to=iso(Math.min(t+6*day,Date.parse(end)));let total=0;
   for(let page=1;page===1||(page-1)*120<total;page++){
    const apiDate=s=>s.replace(/^(\d{4})-(\d{2})-(\d{2})$/,'$1年$2月$3日');
-   await wait();const response=await fetch('https://afad-api-shiba.catsys.jp/log/action/list',{method:'POST',redirect:'error',signal:AbortSignal.timeout(60000),headers:{apiKey:token,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({actionDateTime:`${apiDate(from)} - ${apiDate(to)}`,clientId:'8',row:'120',page:String(page)})});
+   await wait();const response=await fetch('https://afad-api-shiba.catsys.jp/log/action/list',{method:'POST',redirect:'error',signal:AbortSignal.timeout(60000),headers:{apiKey:token,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({actionDateTime:`${apiDate(from)} - ${apiDate(to)}`,clientId:'8',partnerId:'42',row:'120',page:String(page)})});
    if(!response.ok)throw Error(`CATS HTTP ${response.status}`);
    const data=await response.json();if(data.errors&&Object.keys(data.errors).length)throw Error(`CATS validation error code ${data.code}: ${JSON.stringify(data.errors).split(token).join('[REDACTED]').slice(0,800)}`);
    if(!Array.isArray(data.params?.logs)||!Number.isSafeInteger(Number(data.params.totalNum)))throw Error('CATS invalid shape');
    total=Number(data.params.totalNum);if(total<0||total>100000)throw Error('CATS unsafe count');
    if(data.params.logs.length!==Math.min(120,total-(page-1)*120))throw Error('CATS incomplete page');
    for(const l of data.params.logs){
-    if(String(l.clientId)!=='8'||!l.actionId)throw Error('CATS advertiser or action ID mismatch');
+    if(String(l.clientId)!=='8'||String(l.partnerId)!=='42'||!l.actionId)throw Error('CATS advertiser, partner, or action ID mismatch');
     // Live responses repeat actionId within a single page. It is not a
     // globally unique conversion key. Count API rows, validate page totals,
     // and persist date partitions rather than upserting on actionId alone.
@@ -33,7 +33,7 @@ async function cats(){
     if(!String(l.contentName).includes('デジカフェ'))continue;
     const date=String(l.actionDateTime).slice(0,10).replaceAll('/','-');if(date<from||date>to)throw Error('CATS date mismatch');
     const key=JSON.stringify([date,String(l.contentId),String(l.partnerId),String(l.siteId),l.status]);
-    let g=groups.get(key);if(!g){g={date,contentId:String(l.contentId),contentName:l.contentName,partnerId:String(l.partnerId),partnerName:l.partnerName,siteId:String(l.siteId),siteName:l.siteName,status:l.status,cv:0,clientActionCost:0,partnerActionCost:0,clientCommissionCost:0,partnerCommissionCost:0};groups.set(key,g);}
+    let g=groups.get(key);if(!g){g={date,contentId:String(l.contentId),contentName:l.contentName,partnerId:String(l.partnerId),siteId:String(l.siteId),siteName:l.siteName,status:l.status,cv:0,clientActionCost:0,partnerActionCost:0,clientCommissionCost:0,partnerCommissionCost:0};groups.set(key,g);}
     g.cv++;for(const k of ['clientActionCost','partnerActionCost','clientCommissionCost','partnerCommissionCost'])g[k]+=number(l[k]);
    }
   }
