@@ -6,7 +6,8 @@ import {BOX_UNREAD_URL,parseBoxUnread,parseBoxActivity} from './box-unread.js';
 import {refreshBoxUnreadCharts} from './box-unread-charts.mjs';
 import { appendFileSync } from 'node:fs';
 import { refreshGa4Chart } from './ga4-chart.mjs';
-import { fullCollectionDue, recordGa4Snapshot } from './ga4-snapshots.mjs';
+import { recordGa4Snapshot } from './ga4-snapshots.mjs';
+import { collectionPlan } from './snapshot-recovery.mjs';
 import { finalSnapshotTimestamp, isFinalSnapshotRun, saveFinalSnapshot } from './final-snapshot.mjs';
 import { refreshTodayRegistrationCharts } from './today-registration-charts.mjs';
 import { refreshCohortLoginCharts } from './cohort-login-charts.mjs';
@@ -346,7 +347,10 @@ async function main() {
     if (!r.ok) throw new Error('起動時刻を確認できません。');
     const run = await r.json(), lag = start - new Date(run.created_at);
     if (!Number.isFinite(lag)) throw new Error('起動時刻が不正です。');
-    if (lag >= 300000) { console.log('SKIPPED: dispatch delayed 5+ minutes'); return; }
+    if (lag >= 300000) {
+      if (finalSnapshot) { console.log('SKIPPED: delayed previous-day request'); return; }
+      console.log('::warning::Dispatch delayed; collecting current-time data after checking the last saved snapshot.');
+    }
   }
   const sheets = google.sheets({version:'v4',auth:new google.auth.GoogleAuth({credentials:JSON.parse(required('GOOGLE_SERVICE_ACCOUNT_JSON')),scopes:['https://www.googleapis.com/auth/spreadsheets']})});
   const spreadsheetId = required('SPREADSHEET_ID');
@@ -363,13 +367,15 @@ async function main() {
     const currentGa4 = await ga4OrBlank();
     if (Number.isSafeInteger(currentGa4)) await recordGa4Snapshot(sheets,spreadsheetId,actualTimestamp,currentGa4);
   }
-  if (!finalSnapshot && !fullCollectionDue(timestamp) && process.env.FORCE_FULL_COLLECTION !== 'true') {
+  const timestamps = (await sheets.spreadsheets.values.get({spreadsheetId,range:`${SHEET}!A2:A`})).data.values ?? [];
+  const plan=collectionPlan(timestamp,timestamps,{finalSnapshot,force:process.env.FORCE_FULL_COLLECTION==='true'});
+  if(plan.recovery) console.log(`::warning::Snapshot recovery: last saved ${plan.previous??'none'}; saving actual current time ${timestamp}.`);
+  if (!plan.full) {
     await recordGa4Snapshot(sheets,spreadsheetId,timestamp,await fetchGa4Realtime());
     await refreshGa4Chart(sheets,spreadsheetId);
     console.log('GA4-only collection complete; normal metrics run every 30 minutes.');
     return;
   }
-  const timestamps = (await sheets.spreadsheets.values.get({spreadsheetId,range:`${SHEET}!A2:A`})).data.values ?? [];
   if (!finalSnapshot && timestamps.slice(-100).some(r => slot(String(r[0])) === slot(timestamp))) { await refreshCohortLoginCharts(sheets,spreadsheetId); await refreshGa4Chart(sheets,spreadsheetId); console.log('SKIPPED: snapshot for this 5-minute slot exists; charts refreshed'); return; }
   let previous;
   for (let i=timestamps.length-1;i>=0;i--) {

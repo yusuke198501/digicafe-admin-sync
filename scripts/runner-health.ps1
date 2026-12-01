@@ -12,11 +12,12 @@ $diag='C:\actions-runner-digicafe-payment\_diag'
 $counts=@{}
 Get-ChildItem -LiteralPath $diag -Filter 'Runner_*.log' | Where-Object LastWriteTime -ge $from.AddDays(-1) | ForEach-Object {
   Get-Content -LiteralPath $_.FullName | ForEach-Object {
-    if ($_ -match '^\[(2026-12-01 (?:02|03|04):[0-9:.]+Z) (ERR|WARN|INFO) (MessageListener|BrokerMessageListener|Runner|RunnerServer|GitHubActionsService|JobDispatcher)\]') {
+    if ($_ -match '^\[(2026-12-01 (?:02|03|04):[0-9:.]+Z)\s+(ERR|WARN|INFO)\s+([^\]]+)\]') {
       $stamp=$Matches[1];$level=$Matches[2];$component=$Matches[3]
       $category=if($_ -match 'timed out|timeout|Timeout'){ 'timeout' }elseif($_ -match 'connect|Connect|network|Network|socket|Socket'){ 'connection' }elseif($_ -match 'session|Session'){ 'session' }elseif($_ -match 'job|Job'){ 'job' }else{ $null }
       if($category){$key=$stamp.Substring(0,16)+' '+$level+' '+$component+' '+$category;$counts[$key]=1+$counts[$key]}
     }
   }
 }
+Write-Output ('Runner log categories: '+($counts.Count))
 $counts.GetEnumerator() | Sort-Object Name | Select-Object Name,Value | ConvertTo-Json -Compress
