@@ -1,0 +1,55 @@
+import fs from 'node:fs';
+import axios from 'axios';
+import {wrapper} from 'axios-cookiejar-support';
+import {CookieJar} from 'tough-cookie';
+import {parseAdCodeDailyValues} from './dc-daily-parsers.js';
+
+const codes=['tec766','tec744','tec577','tec553','tec814','tec813','tec510','tec949','tec531','tec958'];
+const start=process.env.START_DATE||'2026-11-01',end=process.env.END_DATE||'2026-11-30';
+const day=86400000,iso=d=>new Date(d).toISOString().slice(0,10);
+if(!/^\d{4}-\d{2}-\d{2}$/.test(start)||!/^\d{4}-\d{2}-\d{2}$/.test(end)||start>end||Date.parse(end)-Date.parse(start)>31*day)throw Error('Invalid bounded date range');
+const result={start,end,fetchedAt:new Date().toISOString(),cats:null,dc:null,errors:[]};
+const wait=()=>new Promise(r=>setTimeout(r,1200));
+const number=v=>{const n=Number(v);if(v==null||v===''||!Number.isFinite(n)||n<0)throw Error('Invalid amount');return n;};
+async function cats(){
+ const token=process.env.CATS_API_TOKEN;if(!token)throw Error('CATS_API_TOKEN missing');
+ const seen=new Set(),groups=new Map();let fetched=0;
+ for(let t=Date.parse(start);t<=Date.parse(end);t+=7*day){
+  const from=iso(t),to=iso(Math.min(t+6*day,Date.parse(end)));let total=0;
+  for(let page=1;page===1||(page-1)*120<total;page++){
+   await wait();const response=await fetch('https://afad-api-shiba.catsys.jp/log/action/list',{method:'POST',redirect:'error',signal:AbortSignal.timeout(60000),headers:{apiKey:token,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({actionDateTime:`${from} - ${to}`,clientId:'8',row:'120',page:String(page)})});
+   if(!response.ok)throw Error(`CATS HTTP ${response.status}`);
+   const data=await response.json();if(data.errors&&Object.keys(data.errors).length)throw Error(`CATS validation error code ${data.code}`);
+   if(!Array.isArray(data.params?.logs)||!Number.isSafeInteger(Number(data.params.totalNum)))throw Error('CATS invalid shape');
+   total=Number(data.params.totalNum);if(total<0||total>100000)throw Error('CATS unsafe count');
+   if(data.params.logs.length!==Math.min(120,total-(page-1)*120))throw Error('CATS incomplete page');
+   for(const l of data.params.logs){
+    if(String(l.clientId)!=='8'||!l.actionId)throw Error('CATS advertiser or action ID mismatch');
+    const id=`${l.clientId}:${l.actionId}`;if(seen.has(id))throw Error('CATS duplicate action');seen.add(id);fetched++;
+    if(!String(l.contentName).includes('デジカフェ'))continue;
+    const date=String(l.actionDateTime).slice(0,10).replaceAll('/','-');if(date<from||date>to)throw Error('CATS date mismatch');
+    const key=JSON.stringify([date,String(l.contentId),String(l.partnerId),String(l.siteId),l.status]);
+    let g=groups.get(key);if(!g){g={date,contentId:String(l.contentId),contentName:l.contentName,partnerId:String(l.partnerId),partnerName:l.partnerName,siteId:String(l.siteId),siteName:l.siteName,status:l.status,cv:0,clientActionCost:0,partnerActionCost:0,clientCommissionCost:0,partnerCommissionCost:0};groups.set(key,g);}
+    g.cv++;for(const k of ['clientActionCost','partnerActionCost','clientCommissionCost','partnerCommissionCost'])g[k]+=number(l[k]);
+   }
+  }
+  console.log(JSON.stringify({source:'CATS',from,to,total}));
+ }
+ return {fetched,groups:[...groups.values()]};
+}
+async function dc(){
+ if(!process.env.LOG_ACCOUNT||!process.env.LOG_PASSWORD)throw Error('DC credentials missing');
+ const client=wrapper(axios.create({jar:new CookieJar(),timeout:120000,headers:{'User-Agent':'Mozilla/5.0'}}));
+ await client.get('https://log.digicafe.jp/partner/');
+ const login=await client.post('https://log.digicafe.jp/partner/',new URLSearchParams({mode:'login',account:process.env.LOG_ACCOUNT,pass:process.env.LOG_PASSWORD}));
+ if(!String(login.data).includes('ログアウト'))throw Error('DC login failed');
+ const html=(await client.get('https://log.digicafe.jp/partner/ad/code',{params:{category:'1',sex:'0',registed_at_start:start,registed_at_end:end,search:'',keywords:'',term:'d',sum:'集計'}})).data;
+ if(!String(html).includes('ログアウト'))throw Error('DC report authentication failed');
+ const rows=[];
+ for(let t=Date.parse(start);t<=Date.parse(end);t+=day){const map=parseAdCodeDailyValues(html,new Date(t));for(const code of codes){const entries=[...map].filter(([k])=>k.startsWith(code+'|'));if(entries.length)rows.push({date:iso(t),code,metrics:Object.fromEntries(entries.map(([k,v])=>[k.split('|')[1],v]))});}}
+ return {registrationStart:start,registrationEnd:end,rows};
+}
+for(const [name,fn] of [['cats',cats],['dc',dc]]){try{result[name]=await fn();}catch(e){const message=e.response?'DC request failed':e.message;result.errors.push({source:name,message});console.log(JSON.stringify({source:name,error:message}));}}
+fs.writeFileSync('advertising-probe.json',JSON.stringify(result));
+console.log(JSON.stringify({complete:!result.errors.length,catsGroups:result.cats?.groups.length,dcRows:result.dc?.rows.length}));
+if(result.errors.length)process.exitCode=1;
