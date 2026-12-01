@@ -1,0 +1,40 @@
+name: Advertising read-only reconciliation
+on:
+  workflow_dispatch:
+    inputs:
+      start_date:
+        type: string
+        default: '2026-11-01'
+      end_date:
+        type: string
+        default: '2026-11-30'
+permissions:
+  contents: read
+jobs:
+  reconcile:
+    runs-on: [self-hosted, Windows, X64, UF-0049]
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node scripts/probe-advertising.mjs
+        env:
+          START_DATE: ${{ inputs.start_date }}
+          END_DATE: ${{ inputs.end_date }}
+          CATS_API_TOKEN: ${{ secrets.CATS_API_TOKEN }}
+          LOG_ACCOUNT: ${{ secrets.LOG_ACCOUNT }}
+          LOG_PASSWORD: ${{ secrets.LOG_PASSWORD }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: advertising-reconciliation
+          path: advertising-probe.json
+          retention-days: 3
