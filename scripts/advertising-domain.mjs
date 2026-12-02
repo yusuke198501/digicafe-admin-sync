@@ -161,7 +161,7 @@ export const MEDIA=[
   "managementId": "SE_2191_p5062",
   "name": "FBADS運用"
  }
-].map(m=>{const [,kind,siteId,contentId]=m.managementId.match(/^(MR|SE)_(\d+)_p(\d+)$/);return {...m,siteId,contentId,costAvailable:kind==='MR',contractPrice:['tec949','tec958'].includes(m.code)?3000:null};});
+,{"agency":"HT","code":"tec834","managementId":"SE_3404_p586","name":"HT_動画広告運用"}].map(m=>{const [,kind,siteId,contentId]=m.managementId.match(/^(MR|SE)_(\d+)_p(\d+)$/);return {...m,siteId,contentId,costAvailable:kind==='MR',contractPrice:({"tec949":3000,"tec958":3000,"tec923":3000,"tec765":3000,"tec751":2500,"tec786":3000,"tecv012":3000,"tec942":3000,"tec941":3000,"tec816":3000,"tec319":2500,"tec559":3200})[m.code]??null};});
 export const DC_FIELDS={revenue:'男性課金額',maleRegistrations:'男性登録数',maleVerified:'男性年認完了数',femaleRegistrations:'女性登録数',femaleVerified:'女性年認完了数',payers:'男性課金者数'};
 export function validDate(s){return typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s))&&new Date(s).toISOString().slice(0,10)===s;}
 export function days(start,end){if(!validDate(start)||!validDate(end)||start>end||Date.parse(end)-Date.parse(start)>366*86400000)throw Error('日付範囲が不正です');const a=[];for(let t=Date.parse(start);t<=Date.parse(end);t+=86400000)a.push(new Date(t).toISOString().slice(0,10));return a;}
