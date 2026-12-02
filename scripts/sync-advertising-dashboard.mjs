@@ -26,6 +26,6 @@ for(const month of months){
  const saved=await request('/api/import',payload);if(!saved.ok||saved.rows!==expected.length)throw Error('Dashboard import was not verified');
  const read=await request('/api/data'),actual=read.records.filter(r=>r.date>=start&&r.date<=end),byKey=new Map(actual.map(r=>[r.date+'|'+r.code,r]));
  const fields=['cv','apiCost','cost','costBasis','revenue','maleRegistrations','maleVerified','femaleRegistrations','femaleVerified','payers','fetchedAt'];
- if(actual.length!==expected.length||expected.some(r=>fields.some(k=>byKey.get(r.date+'|'+r.code)?.[k]!==r[k])))throw Error('Dashboard readback mismatch');
+ if(actual.length!==expected.length||expected.some(r=>fields.some(k=>byKey.get(r.date+'|'+r.code)?.[k]!==(k==='cost'&&r.costBasis==='unavailable'?null:r[k]))))throw Error('Dashboard readback mismatch');
  console.log(JSON.stringify({source:'advertising-dashboard',start,end,rows:saved.rows,readback:'verified'}));
 }
