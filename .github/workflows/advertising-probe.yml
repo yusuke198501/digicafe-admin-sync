@@ -8,6 +8,10 @@ on:
       end_date:
         type: string
         default: '2026-11-30'
+      inspect_pair:
+        type: string
+        required: false
+        description: 'Additional exact site_ad pair to verify'
 permissions:
   contents: read
 jobs:
