@@ -6,7 +6,8 @@ import {MEDIA} from './advertising-domain.mjs';
 import {parseAdCodeDailyValues} from './dc-daily-parsers.js';
 
 const codes=MEDIA.map(m=>m.code);
-const scopes=[{partnerId:'42'},...[...new Set(MEDIA.filter(m=>m.agency!=='キャナル').map(m=>m.siteId))].map(siteId=>({siteId}))];
+const inspect=process.env.INSPECT_PAIR?.match(/^(\d+)_(\d+)$/);
+const scopes=[...(inspect?[{siteId:inspect[1]}]:[]),{partnerId:'42'},...[...new Set(MEDIA.filter(m=>m.agency!=='キャナル').map(m=>m.siteId))].map(siteId=>({siteId}))];
 const start=process.env.START_DATE||'2026-11-01',end=process.env.END_DATE||'2026-11-30';
 const day=86400000,iso=d=>new Date(d).toISOString().slice(0,10);
 if(!/^\d{4}-\d{2}-\d{2}$/.test(start)||!/^\d{4}-\d{2}-\d{2}$/.test(end)||start>end||Date.parse(end)-Date.parse(start)>31*day)throw Error('Invalid bounded date range');
@@ -32,7 +33,7 @@ async function cats(){
     // globally unique conversion key. Count API rows, validate page totals,
     // and persist date partitions rather than upserting on actionId alone.
     fetched++;
-    const media=MEDIA.find(m=>m.siteId===String(l.siteId)&&m.contentId===String(l.contentId)&&(scope.partnerId?m.agency==='キャナル':m.agency!=='キャナル'));if(!media)continue;
+    const media=(inspect&&String(l.siteId)===inspect[1]&&String(l.contentId)===inspect[2]?{managementId:'MR_'+inspect[1]+'_p'+inspect[2],name:'追加確認対象'}:null)||MEDIA.find(m=>m.siteId===String(l.siteId)&&m.contentId===String(l.contentId)&&(scope.partnerId?m.agency==='キャナル':m.agency!=='キャナル'));if(!media)continue;
     const date=String(l.actionDateTime).slice(0,10).replaceAll('/','-');if(date<from||date>to)throw Error('CATS date mismatch');
     const key=JSON.stringify([date,String(l.contentId),String(l.partnerId),String(l.siteId),l.status]);
     let g=groups.get(key);if(!g){g={date,contentId:String(l.contentId),contentName:media.managementId,partnerId:String(l.partnerId),siteId:String(l.siteId),siteName:media.name,status:l.status,cv:0,clientActionCost:0,partnerActionCost:0,clientCommissionCost:0,partnerCommissionCost:0};groups.set(key,g);}

@@ -27,6 +27,7 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: node scripts/probe-advertising.mjs
         env:
+          INSPECT_PAIR: ${{ inputs.inspect_pair }}
           START_DATE: ${{ inputs.start_date }}
           END_DATE: ${{ inputs.end_date }}
           CATS_API_TOKEN: ${{ secrets.CATS_API_TOKEN }}
