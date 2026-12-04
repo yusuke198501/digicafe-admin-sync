@@ -359,6 +359,15 @@ async function main() {
   // A:Y positions are fixed by agreement; display labels may be renamed.
   const metadata = await sheets.spreadsheets.get({spreadsheetId,fields:'sheets(properties(sheetId,title,gridProperties(columnCount)))'});
   validateSnapshotDestination(metadata.data.sheets);
+  const mailUrl = new URL('mailnum_uf', BASE);
+  mailUrl.search = new URLSearchParams({sex:'1',sort:'times',mail_start:date,mail_end:date,created_at_start:date,created_at_end:date,folder_rcv_source:'point',account_scope:'all',sum:'集計'});
+  if(process.env.ACCOUNT_ACTIVITY_ONLY==='true'){
+    const pool=createPartnerReportPool({account:required('LOG_ACCOUNT'),password:required('LOG_PASSWORD'),deadline:start.getTime()+120000});
+    const accounts=parseAccountHourlySends(await pool.get(mailUrl.href),Number(timestamp.slice(11,13)));
+    await recordAccountHourlySends(sheets,spreadsheetId,timestamp,accounts);
+    console.log(JSON.stringify({accountHourlySaved:{date,accountCount:accounts.length,throughHour:Number(timestamp.slice(11,13))}}));
+    return;
+  }
   if(process.env.FORECAST_SETUP_ONLY==='true'){
     await refreshHistoricalForecast(sheets,spreadsheetId,{force:true,backupPath:'forecast-formula-backup.json'});
     console.log('Historical forecast setup complete; no source data was changed.');return;
@@ -412,8 +421,6 @@ async function main() {
     console.warn('WARNING: 24時間以上のBOX未読数を取得できません。BR:BZを空欄で記録します。 '+safeFetchFailure(error));
     return Array(9).fill('');
   });
-  const mailUrl = new URL('mailnum_uf', BASE);
-  mailUrl.search = new URLSearchParams({sex:'1',sort:'times',mail_start:date,mail_end:date,created_at_start:date,created_at_end:date,folder_rcv_source:'point',account_scope:'all',sum:'集計'});
   // Independent metric groups run concurrently. One missing table, failed
   // request, or authentication failure cannot abort the remaining metrics.
   // Share the existing female report request; no additional heavy aggregation.

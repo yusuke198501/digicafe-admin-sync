@@ -26,6 +26,10 @@ on:
         description: 'Read-only registration-day DAU/receive probe, YYYY-MM-DD'
         type: string
         default: ''
+      account_activity_only:
+        description: 'Refresh only the per-account hourly interaction counts'
+        type: boolean
+        default: false
       box_activity_charts_only:
         description: 'Refresh BOX interaction charts only (no source collection or snapshot append)'
         type: boolean
@@ -77,6 +81,7 @@ jobs:
         env:
           FORECAST_SETUP_ONLY: ${{ inputs.forecast_setup }}
           BOX_ACTIVITY_CHARTS_ONLY: ${{ inputs.box_activity_charts_only }}
+          ACCOUNT_ACTIVITY_ONLY: ${{ inputs.account_activity_only }}
           FORCE_FULL_COLLECTION: ${{ inputs.full_snapshot }}
           FINAL_PREVIOUS_DAY: ${{ inputs.final_previous_day }}
           COHORT_GRAPH_SETUP_ONLY: ${{ inputs.cohort_graph_setup }}
