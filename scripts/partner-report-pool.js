@@ -1,6 +1,7 @@
 import axios from 'axios';
 import {wrapper} from 'axios-cookiejar-support';
 import {CookieJar} from 'tough-cookie';
+import {AGED_UNREAD_URL,parseAgedUnread} from './box-aged-unread.js';
 import {retryableNetworkFailure} from './network-retry.js';
 
 const BASE='https://log.digicafe.jp/partner/';
@@ -29,7 +30,14 @@ export function createReportPool({createSession,size=3,timeoutMs=90000,deadline=
    try{
     if(!worker.session)worker.session=await createSession(Math.min(timeoutMs,remaining));
     const left=deadline-now();if(left<=0)throw new ReportFetchError('deadline','collection window expired');
-    const response=await worker.session.get(task.url,{timeout:Math.min(timeoutMs,left)});
+    const response=task.agedUnread
+     ?await worker.session.post(AGED_UNREAD_URL,null,{timeout:Math.min(20_000,left),maxRedirects:0,headers:{'X-Requested-With':'XMLHttpRequest',Referer:BASE+'marketing/message'}})
+     :await worker.session.get(task.url,{timeout:Math.min(timeoutMs,left)});
+    if(task.agedUnread){
+     const values=parseAgedUnread(response.data);
+     log({requestId,path,attempt,result:'success',status:response.status,elapsedMs:now()-started,queueMs:started-task.queuedAt});
+     return values;
+    }
     const html=String(response.data??'');
     if(!html.includes('ログアウト')||/<input\b[^>]*type\s*=\s*["']?password\b/i.test(html))throw new ReportFetchError('auth','session expired');
     log({requestId,path,attempt,result:'success',status:response.status,elapsedMs:now()-started,queueMs:started-task.queuedAt});
@@ -45,7 +53,11 @@ export function createReportPool({createSession,size=3,timeoutMs=90000,deadline=
   }
  }
  function drain(){for(const worker of workers){if(worker.busy||!queue.length)continue;const task=queue.shift();worker.busy=true;perform(worker,task).then(task.resolve,task.reject).finally(()=>{worker.busy=false;drain();});}}
- return {get(url){
+ return {
+  getAgedUnread(){
+   return new Promise((resolve,reject)=>{queue.push({url:AGED_UNREAD_URL,agedUnread:true,resolve,reject,queuedAt:now()});drain();});
+  },
+  get(url){
   const target=new URL(url);
   if(target.username||target.password||target.origin!==new URL(BASE).origin||!target.pathname.startsWith('/partner/'))return Promise.reject(new ReportFetchError('destination','unsupported report host/path'));
   return new Promise((resolve,reject)=>{queue.push({url:target.href,resolve,reject,queuedAt:now()});drain();});

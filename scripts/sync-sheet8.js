@@ -28,7 +28,7 @@ const BASE = 'https://log.digicafe.jp/partner/';
 const SHEET = "'シート8'";
 export function validateSnapshotDestination(sheets) {
   const sheet = sheets?.find(s => s.properties?.sheetId === 1467610996)?.properties;
-  if (!sheet || sheet.title !== 'シート8' || sheet.gridProperties?.columnCount < 69) throw new Error('シート8の書き込み先を確認できません。');
+  if (!sheet || sheet.title !== 'シート8' || sheet.gridProperties?.columnCount < 78) throw new Error('シート8の書き込み先を確認できません。');
 }
 const compact = (s) => String(s ?? '').replace(/\s/g, '');
 function number(s) {
@@ -407,6 +407,10 @@ async function main() {
     console.log(JSON.stringify({boxAcquisition:{boxes:['A','B','C','E','H','I','J','M','Q'],availableFields:values.map(v=>v!==''),source:BOX_UNREAD_URL}}));
     return values;
   }).catch(()=>{console.warn('WARNING: BOX取得に失敗。AH:BQは空欄で記録します。');return Array(36).fill('');});
+  const agedUnreadPromise=finalSnapshot?Promise.resolve(Array(9).fill('')):pool.getAgedUnread().catch(error=>{
+    console.warn('WARNING: 24時間以上のBOX未読数を取得できません。BR:BZを空欄で記録します。 '+safeFetchFailure(error));
+    return Array(9).fill('');
+  });
   const mailUrl = new URL('mailnum_uf', BASE);
   mailUrl.search = new URLSearchParams({sex:'1',sort:'times',mail_start:date,mail_end:date,created_at_start:date,created_at_end:date,folder_rcv_source:'point',account_scope:'all',sum:'集計'});
   // Independent metric groups run concurrently. One missing table, failed
@@ -474,7 +478,7 @@ async function main() {
     }catch{console.warn('WARNING: 登録月別ログイン数の過去値読込に失敗。確認済みの直前行のみ使用します。');}
     cohortLogins=carryForwardCohortLogins(cohortLogins,history,timestamp);
   }
-  const boxUnread = await unreadPromise;
+  const [boxUnread,agedUnread] = await Promise.all([unreadPromise,agedUnreadPromise]);
   if (!collectionWindowValid(start,new Date())) throw new Error('取得が4分以上経過、または日付が変わりました。追記しません。');
   const row = carryForwardZeros(buildSnapshotRow({timestamp,sent,received,senders,logins,payers,amount,broadcastSent,broadcastReceived,maleReceived,maleReceivers,clicks,registrations,currentDau,currentReceived,currentCohortPayers,currentCohortAmount,priorDau,priorReceived,priorCohortPayers,priorCohortAmount,allUsagePt,paymentPoints,voluntaryLeaves,ageVerifications}),previous);
   // Realtime is not cumulative: preserve genuine zero and never copy stale values.
@@ -487,8 +491,8 @@ async function main() {
   row.push(todayDau,todayReceived);
   const todayPair = carryForwardZeros([timestamp,...Array(30).fill(''),todayDau,todayReceived],previous);
   row[31]=todayPair[31]; row[32]=todayPair[32];
-  row.push(...boxUnread);
-  const result = finalSnapshot ? await saveFinalSnapshot(sheets,spreadsheetId,timestamps,row) : await sheets.spreadsheets.values.append({spreadsheetId,range:`${SHEET}!A:BQ`,valueInputOption:'RAW',insertDataOption:'INSERT_ROWS',requestBody:{values:[row]}});
+  row.push(...boxUnread,...agedUnread);
+  const result = finalSnapshot ? await saveFinalSnapshot(sheets,spreadsheetId,timestamps,row) : await sheets.spreadsheets.values.append({spreadsheetId,range:`${SHEET}!A:BZ`,valueInputOption:'RAW',insertDataOption:'INSERT_ROWS',requestBody:{values:[row]}});
   const range = result.data.updates?.updatedRange;
   if (!range) throw new Error('追記結果の範囲がありません。');
   const read = (await sheets.spreadsheets.values.get({spreadsheetId,range,valueRenderOption:'UNFORMATTED_VALUE'})).data.values;

@@ -7,3 +7,11 @@ test('rejects missing, duplicate, malformed, stale and unauthenticated pages',()
  for(const bad of [html.replace('<td>B</td>','<td>Q</td>'),html.replace('<td>I</td>','<td>A</td>'),html.replace('<td>111</td>','<td>—</td>'),html.replace('19:00:39','18:50:39'),html.replace('現在の<br>未読数','昨日の未読数'),html+'<input type="password">'])assert.throws(()=>parseBoxUnread(bad,{now}));
  assert.throws(()=>parseBoxUnread(html.replace('19:00:39','19:05:39'),{now}));
 });
+
+import {parseAgedUnread} from './box-aged-unread.js';
+test('BOX aged unread reads over_24h only, distinguishes zero from missing, and rejects legacy totals',()=>{
+ const data={body:JSON.stringify({A:{total:80,within_6h:42,over_24h:'11'},B:{total:0,over_24h:0},C:31,E:{total:12,over_24h:13},H:{total:7},Q:{total:5,over_24h:2}})};
+ assert.deepEqual(parseAgedUnread(JSON.stringify(data)),[11,0,'','','','','','',2]);
+ assert.throws(()=>parseAgedUnread({body:{A:50}}));
+ assert.throws(()=>parseAgedUnread('<html>Sign in</html>'));
+});
