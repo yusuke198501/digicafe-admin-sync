@@ -28,7 +28,7 @@ const BASE = 'https://log.digicafe.jp/partner/';
 const SHEET = "'シート8'";
 export function validateSnapshotDestination(sheets) {
   const sheet = sheets?.find(s => s.properties?.sheetId === 1467610996)?.properties;
-  if (!sheet || sheet.title !== 'シート8' || sheet.gridProperties?.columnCount < 60) throw new Error('シート8の書き込み先を確認できません。');
+  if (!sheet || sheet.title !== 'シート8' || sheet.gridProperties?.columnCount < 69) throw new Error('シート8の書き込み先を確認できません。');
 }
 const compact = (s) => String(s ?? '').replace(/\s/g, '');
 function number(s) {
@@ -402,11 +402,11 @@ async function main() {
   const partnerGet=url=>pool.get(url);
   // Unread is an instantaneous stock: retain real zero, leave failures blank,
   // and never write next-day current values into a historical final snapshot.
-  const unreadPromise=finalSnapshot?Promise.resolve(Array(27).fill('')):partnerGet(BOX_UNREAD_URL).then(html=>{
+  const unreadPromise=finalSnapshot?Promise.resolve(Array(36).fill('')):partnerGet(BOX_UNREAD_URL).then(html=>{
     const values=boxSnapshotValues(html);
     console.log(JSON.stringify({boxAcquisition:{boxes:['A','B','C','E','H','I','J','M','Q'],availableFields:values.map(v=>v!==''),source:BOX_UNREAD_URL}}));
     return values;
-  }).catch(()=>{console.warn('WARNING: BOX取得に失敗。AH:BHは空欄で記録します。');return Array(27).fill('');});
+  }).catch(()=>{console.warn('WARNING: BOX取得に失敗。AH:BQは空欄で記録します。');return Array(36).fill('');});
   const mailUrl = new URL('mailnum_uf', BASE);
   mailUrl.search = new URLSearchParams({sex:'1',sort:'times',mail_start:date,mail_end:date,created_at_start:date,created_at_end:date,folder_rcv_source:'point',account_scope:'all',sum:'集計'});
   // Independent metric groups run concurrently. One missing table, failed
@@ -488,7 +488,7 @@ async function main() {
   const todayPair = carryForwardZeros([timestamp,...Array(30).fill(''),todayDau,todayReceived],previous);
   row[31]=todayPair[31]; row[32]=todayPair[32];
   row.push(...boxUnread);
-  const result = finalSnapshot ? await saveFinalSnapshot(sheets,spreadsheetId,timestamps,row) : await sheets.spreadsheets.values.append({spreadsheetId,range:`${SHEET}!A:BH`,valueInputOption:'RAW',insertDataOption:'INSERT_ROWS',requestBody:{values:[row]}});
+  const result = finalSnapshot ? await saveFinalSnapshot(sheets,spreadsheetId,timestamps,row) : await sheets.spreadsheets.values.append({spreadsheetId,range:`${SHEET}!A:BQ`,valueInputOption:'RAW',insertDataOption:'INSERT_ROWS',requestBody:{values:[row]}});
   const range = result.data.updates?.updatedRange;
   if (!range) throw new Error('追記結果の範囲がありません。');
   const read = (await sheets.spreadsheets.values.get({spreadsheetId,range,valueRenderOption:'UNFORMATTED_VALUE'})).data.values;
