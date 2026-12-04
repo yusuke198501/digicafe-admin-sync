@@ -2,7 +2,8 @@ import {refreshBoxActivityCharts} from './box-activity-charts.mjs';
 import {refreshHistoricalForecast} from './refresh-historical-forecast.mjs';
 import {createPartnerReportPool,safeFetchFailure} from './partner-report-pool.js';
 import {networkRetry} from './network-retry.js';
-import {BOX_UNREAD_URL,parseBoxUnread,parseBoxActivity} from './box-unread.js';
+import {BOX_UNREAD_URL} from './box-unread.js';
+import {boxSnapshotValues} from './box-snapshot.js';
 import {refreshBoxUnreadCharts} from './box-unread-charts.mjs';
 import { appendFileSync } from 'node:fs';
 import { refreshGa4Chart } from './ga4-chart.mjs';
@@ -27,7 +28,7 @@ const BASE = 'https://log.digicafe.jp/partner/';
 const SHEET = "'シート8'";
 export function validateSnapshotDestination(sheets) {
   const sheet = sheets?.find(s => s.properties?.sheetId === 1467610996)?.properties;
-  if (!sheet || sheet.title !== 'シート8' || sheet.gridProperties?.columnCount < 45) throw new Error('シート8の書き込み先を確認できません。');
+  if (!sheet || sheet.title !== 'シート8' || sheet.gridProperties?.columnCount < 60) throw new Error('シート8の書き込み先を確認できません。');
 }
 const compact = (s) => String(s ?? '').replace(/\s/g, '');
 function number(s) {
@@ -401,14 +402,11 @@ async function main() {
   const partnerGet=url=>pool.get(url);
   // Unread is an instantaneous stock: retain real zero, leave failures blank,
   // and never write next-day current values into a historical final snapshot.
-  const unreadPromise=finalSnapshot?Promise.resolve({counts:Array(4).fill(''),activity:Array(8).fill('')}):partnerGet(BOX_UNREAD_URL).then(html=>{
-    const data=parseBoxUnread(html);
-    console.log(JSON.stringify({boxUnread:{source:BOX_UNREAD_URL,...data}}));
-    let activity=Array(8).fill('');
-    try { activity=parseBoxActivity(html).activity; console.log(JSON.stringify({boxActivity:{source:BOX_UNREAD_URL,activity,sourceUpdatedAt:data.sourceUpdatedAt}})); }
-    catch { console.warn('WARNING: BOX当日送受信数の取得に失敗。AL:ASは空欄で記録します。'); }
-    return {...data,activity};
-  }).catch(()=>{console.warn('WARNING: BOX未読数の取得に失敗。AH:ASは空欄で記録します。');return {counts:Array(4).fill(''),activity:Array(8).fill('')};});
+  const unreadPromise=finalSnapshot?Promise.resolve(Array(27).fill('')):partnerGet(BOX_UNREAD_URL).then(html=>{
+    const values=boxSnapshotValues(html);
+    console.log(JSON.stringify({boxAcquisition:{boxes:['A','B','C','E','H','I','J','M','Q'],availableFields:values.map(v=>v!==''),source:BOX_UNREAD_URL}}));
+    return values;
+  }).catch(()=>{console.warn('WARNING: BOX取得に失敗。AH:BHは空欄で記録します。');return Array(27).fill('');});
   const mailUrl = new URL('mailnum_uf', BASE);
   mailUrl.search = new URLSearchParams({sex:'1',sort:'times',mail_start:date,mail_end:date,created_at_start:date,created_at_end:date,folder_rcv_source:'point',account_scope:'all',sum:'集計'});
   // Independent metric groups run concurrently. One missing table, failed
@@ -489,15 +487,15 @@ async function main() {
   row.push(todayDau,todayReceived);
   const todayPair = carryForwardZeros([timestamp,...Array(30).fill(''),todayDau,todayReceived],previous);
   row[31]=todayPair[31]; row[32]=todayPair[32];
-  row.push(...boxUnread.counts,...boxUnread.activity);
-  const result = finalSnapshot ? await saveFinalSnapshot(sheets,spreadsheetId,timestamps,row) : await sheets.spreadsheets.values.append({spreadsheetId,range:`${SHEET}!A:AS`,valueInputOption:'RAW',insertDataOption:'INSERT_ROWS',requestBody:{values:[row]}});
+  row.push(...boxUnread);
+  const result = finalSnapshot ? await saveFinalSnapshot(sheets,spreadsheetId,timestamps,row) : await sheets.spreadsheets.values.append({spreadsheetId,range:`${SHEET}!A:BH`,valueInputOption:'RAW',insertDataOption:'INSERT_ROWS',requestBody:{values:[row]}});
   const range = result.data.updates?.updatedRange;
   if (!range) throw new Error('追記結果の範囲がありません。');
   const read = (await sheets.spreadsheets.values.get({spreadsheetId,range,valueRenderOption:'UNFORMATTED_VALUE'})).data.values;
   const verified = read?.[0] ? [...read[0]] : [];
   while (verified.length < row.length && row.slice(verified.length).every(v => v === '')) verified.push('');
   if (JSON.stringify(verified) !== JSON.stringify(row)) throw new Error('追記後の照合に失敗しました。');
-  console.log(JSON.stringify({range,row}));
+  console.log(JSON.stringify({range,timestamp:row[0],fieldCount:row.length,boxFieldsAvailable:row.slice(33).map(v=>v!=='')}));
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `snapshot_timestamp=${timestamp}\n`);
   console.log(JSON.stringify({snapshotAcquisition:{timestamp,results:acquisition}}));
   const failed=acquisition.filter(r=>r.status==='failed');
