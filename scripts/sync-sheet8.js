@@ -1,3 +1,4 @@
+import {parseAccountHourlySends,recordAccountHourlySends} from './account-hourly-sends.js';
 import {refreshBoxActivityCharts} from './box-activity-charts.mjs';
 import {refreshHistoricalForecast} from './refresh-historical-forecast.mjs';
 import {createPartnerReportPool,safeFetchFailure} from './partner-report-pool.js';
@@ -500,6 +501,11 @@ async function main() {
   while (verified.length < row.length && row.slice(verified.length).every(v => v === '')) verified.push('');
   if (JSON.stringify(verified) !== JSON.stringify(row)) throw new Error('追記後の照合に失敗しました。');
   console.log(JSON.stringify({range,timestamp:row[0],fieldCount:row.length,boxFieldsAvailable:row.slice(33).map(v=>v!=='')}));
+  try{
+    const accounts=parseAccountHourlySends(await mailHtml,Number(timestamp.slice(11,13)));
+    await recordAccountHourlySends(sheets,spreadsheetId,timestamp,accounts);
+    console.log(JSON.stringify({accountHourlySaved:{date,accountCount:accounts.length,throughHour:Number(timestamp.slice(11,13))}}));
+  }catch{console.warn('WARNING: アカウント別の時間帯送信件数を記録できませんでした。');}
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `snapshot_timestamp=${timestamp}\n`);
   console.log(JSON.stringify({snapshotAcquisition:{timestamp,results:acquisition}}));
   const failed=acquisition.filter(r=>r.status==='failed');
