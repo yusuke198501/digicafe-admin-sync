@@ -14,6 +14,8 @@ try {
  if(!String(login.data).includes('ログアウト'))throw Error();
  const response=await client.get(url);
  if(!String(response.data).includes('ログアウト'))throw Error();
- const data=parseBoxUnread(response.data);
- console.log(JSON.stringify({acquiredAt:jstTimestamp(),url,...data,...parseBoxActivity(response.data),readOnly:true}));
+ const boxes=['A','B','C','E','H','I','J','M','Q'];
+ const results=boxes.map(box=>{try{parseBoxUnread(response.data,{boxes:[box]});parseBoxActivity(response.data,{boxes:[box]});return {box,available:true};}catch(error){return {box,available:false,error:error.message};}});
+ const data={results};
+ console.log(JSON.stringify({acquiredAt:jstTimestamp(),url,...data,readOnly:true}));
 }catch{console.error('BOX未読数の読み取り確認に失敗しました。シートは変更していません。');process.exitCode=1;}

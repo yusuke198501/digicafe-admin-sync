@@ -2,7 +2,7 @@ import * as cheerio from 'cheerio';
 export const BOX_UNREAD_URL='https://log.digicafe.jp/partner/marketing/marketing_stats';
 export const UNREAD_BOXES=['A','B','C','E'];
 const norm=s=>String(s??'').replace(/\s/g,'');
-export function parseBoxUnread(html,{now=new Date()}={}){
+export function parseBoxUnread(html,{now=new Date(),boxes=UNREAD_BOXES}={}){
  const $=cheerio.load(html);
  if($('input[type=password]').length)throw Error('BOX未読数: 未認証です。');
  const tables=$('table').toArray().filter(t=>{
@@ -10,7 +10,7 @@ export function parseBoxUnread(html,{now=new Date()}={}){
    return norm($(cells[0]).text())==='BOX'&&norm($(cells[1]).text())==='現在の未読数';
  });
  if(tables.length!==1)throw Error('BOX未読数: 対象表が一意ではありません。');
- const counts=UNREAD_BOXES.map(box=>{
+ const counts=boxes.map(box=>{
    const rows=$(tables[0]).find('tr').toArray().filter(r=>norm($(r).children('th,td').first().text())===box);
    if(rows.length!==1)throw Error('BOX未読数: BOX行が不足または重複しています。');
    const value=norm($(rows[0]).children('th,td').eq(1).text()).replaceAll(',','');
@@ -50,7 +50,7 @@ export function parseBoxActivity(html,options={}){
   if(matches.length!==1)throw Error('BOX送受信: 当日の送受信見出しを確認できません。');
   return matches[0];
  });
- const activity=UNREAD_BOXES.flatMap(box=>{
+ const activity=(options.boxes??UNREAD_BOXES).flatMap(box=>{
   const row=$(table).find('tr').toArray().find(tr=>norm($(tr).children().first().text())===box);
   return columns.map(i=>{
    const value=norm($(row).children('th,td').eq(i).text()).replaceAll(',','');
