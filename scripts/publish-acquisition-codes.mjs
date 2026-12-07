@@ -1,18 +1,36 @@
 import {createRequire} from 'node:module';
-import {MEDIA} from './advertising-domain.mjs';
+import {DC_FIELDS,MEDIA,nonnegative,validDate} from './advertising-domain.mjs';
 
 const {google}=createRequire(import.meta.url)('googleapis');
 const spreadsheetId='1gsDZpoK1WZ4iZN4F8AqCdRw2EJotpixposi8KgIy4gU';
 const headers=['日付','集客コード','仕入元','メディア','税抜広告費','費用の取得方法','ASP成果数','男性登録数','男性年齢確認数','初月課金額','取得日時'];
 const mediaByCode=new Map(MEDIA.map(media=>[media.code,media]));
 
+export function extraAcquisitionRecords(probe){
+ const retained=new Set(['none','yahoo']);
+ const eligible=probe.dc.rows.flatMap(({date,code,metrics})=>{
+  if(!validDate(date)||date<probe.start||date>probe.end||typeof code!=='string'||!/^[a-z0-9_.-]{1,64}$/.test(code)||mediaByCode.has(code))return [];
+  const values={};
+  for(const key of ['maleRegistrations','maleVerified','revenue']){
+   const reported=metrics[DC_FIELDS[key]];
+   // DC's dash means no count in a reported cell. A missing metric stays blank.
+   values[key]=nonnegative(reported)?reported:reported==='-'||reported==='－'?0:null;
+  }
+  if(Object.values(values).some(value=>value>0))retained.add(code);
+  return Object.values(values).some(value=>value!==null)?
+   [{date,code,...values,cost:null,costBasis:'unavailable',cv:null,fetchedAt:probe.fetchedAt}]:[];
+ });
+ return eligible.filter(row=>retained.has(row.code));
+}
+
 export async function publishAcquisitionCodes(month,records,credential){
  if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)||!records.length||!credential)throw Error('Invalid acquisition feed settings');
  const title='_集客コード_'+month;
  const values=[headers,...records.map(record=>{
   const media=mediaByCode.get(record.code);
-  if(!media||record.date.slice(0,7)!==month)throw Error('Unexpected acquisition record');
-  return [record.date,record.code,media.agency,media.name,record.cost,record.costBasis,record.cv,
+  if(record.date.slice(0,7)!==month||(!media&&(record.cost!==null||record.cv!==null||record.costBasis!=='unavailable')))
+   throw Error('Unexpected acquisition record');
+  return [record.date,record.code,media?.agency??'',media?.name??'',record.cost,record.costBasis,record.cv,
    record.maleRegistrations,record.maleVerified,record.revenue,record.fetchedAt];
  })];
  const auth=new google.auth.GoogleAuth({credentials:JSON.parse(credential),scopes:['https://www.googleapis.com/auth/spreadsheets']});
