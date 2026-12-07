@@ -5,7 +5,6 @@ import {CookieJar} from 'tough-cookie';
 import {MEDIA} from './advertising-domain.mjs';
 import {parseAdCodeDailyValues} from './dc-daily-parsers.js';
 
-const codes=MEDIA.map(m=>m.code);
 const inspect=process.env.INSPECT_PAIR?.match(/^(\d+)_(\d+)$/);
 const scopes=[...(inspect?[{siteId:inspect[1]}]:[]),{partnerId:'42'},...[...new Set(MEDIA.filter(m=>m.agency!=='キャナル').map(m=>m.siteId))].map(siteId=>({siteId}))];
 const start=process.env.START_DATE||'2026-11-01',end=process.env.END_DATE||'2026-11-30';
@@ -53,7 +52,16 @@ async function dc(){
  const html=(await client.get('https://log.digicafe.jp/partner/ad/code',{params:{category:'1',sex:'0',registed_at_start:start,registed_at_end:end,search:'',keywords:'',term:'d',sum:'集計'}})).data;
  if(!String(html).includes('ログアウト'))throw Error('DC report authentication failed');
  const rows=[];
- for(let t=Date.parse(start);t<=Date.parse(end);t+=day){const map=parseAdCodeDailyValues(html,new Date(t));for(const code of codes){const entries=[...map].filter(([k])=>k.startsWith(code+'|'));if(entries.length)rows.push({date:iso(t),code,metrics:Object.fromEntries(entries.map(([k,v])=>[k.split('|')[1],v]))});}}
+ for(let t=Date.parse(start);t<=Date.parse(end);t+=day){
+  const byCode=new Map();
+  for(const [key,value] of parseAdCodeDailyValues(html,new Date(t))){
+   const [code,metric]=key.split('|');
+   if(!/^[a-z0-9_.-]{1,64}$/.test(code))continue;
+   if(!byCode.has(code))byCode.set(code,{});
+   byCode.get(code)[metric]=value;
+  }
+  for(const [code,metrics] of byCode)rows.push({date:iso(t),code,metrics});
+ }
  return {registrationStart:start,registrationEnd:end,rows};
 }
 for(const [name,fn] of [['cats',cats],['dc',dc]]){try{result[name]=await fn();}catch(e){const message=e.response?'DC request failed':e.message;result.errors.push({source:name,message});console.log(JSON.stringify({source:name,error:message}));}}
