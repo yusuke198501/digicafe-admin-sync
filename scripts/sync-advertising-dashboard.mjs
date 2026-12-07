@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {normalizeProbe,validateImport} from './advertising-domain.mjs';
+import {publishAcquisitionCodes} from './publish-acquisition-codes.mjs';
 const origin='https://dc-ad-performance.dev-uf-4351.chatgpt.site';
 const token=process.env.AD_DASHBOARD_SERVICE_TOKEN;
 if(!token)throw Error('AD_DASHBOARD_SERVICE_TOKEN is not configured');
@@ -17,6 +18,7 @@ async function request(path,body){
   }catch(e){if(attempt===2)throw Error('Dashboard request failed; saved data is retained');await new Promise(r=>setTimeout(r,3000*(attempt+1)));}
  }
 }
+const verifiedMonths=[];
 for(const month of months){
  const start=month+'-01',last=new Date(Date.UTC(Number(month.slice(0,4)),Number(month.slice(5,7)),0));
  const end=iso(last)<iso(target)?iso(last):iso(target);if(start>end)throw Error('Target month has no completed day');
@@ -28,4 +30,6 @@ for(const month of months){
  const fields=['cv','apiCost','cost','costBasis','revenue','maleRegistrations','maleVerified','femaleRegistrations','femaleVerified','payers','fetchedAt'];
  if(actual.length!==expected.length||expected.some(r=>fields.some(k=>byKey.get(r.date+'|'+r.code)?.[k]!==(k==='cost'&&r.costBasis==='unavailable'?null:r[k]))))throw Error('Dashboard readback mismatch');
  console.log(JSON.stringify({source:'advertising-dashboard',start,end,rows:saved.rows,readback:'verified'}));
+ verifiedMonths.push({month,records:actual});
 }
+for(const {month,records} of verifiedMonths)await publishAcquisitionCodes(month,records,process.env.GOOGLE_SERVICE_ACCOUNT_JSON);
