@@ -20,7 +20,7 @@ import * as cheerio from 'cheerio';
 import { google } from 'googleapis';
 import { pathToFileURL } from 'node:url';
 import { fetchClickSummary } from './cats-clicks.js';
-import {codeSnapshotCell,collectCodeBilling,enableAcquisitionCodeColumn,enableMonthAgeColumns} from './acquisition-code-snapshot.mjs';
+import {acquisitionRegistrationUrl,codeSnapshotCell,collectCodeBilling,enableAcquisitionCodeColumn,enableMonthAgeColumns,parseAcquisitionRegistrations} from './acquisition-code-snapshot.mjs';
 import {parseKaidanMetrics,parseKaidanMonth} from './kaidan-report.js';
 import { parsePaidMaleAllUsagePt } from './gross-sales-report.js';
 import { fetchPaymentPoints } from './payment-points.js';
@@ -530,7 +530,14 @@ async function main() {
     }catch{console.warn('WARNING: 登録月別ログイン数の過去値読込に失敗。確認済みの直前行のみ使用します。');}
     cohortLogins=carryForwardCohortLogins(cohortLogins,history,timestamp);
   }
-  const [boxUnread,agedUnread,todayBilling,monthBilling,codeBilling,monthAge] = await Promise.all([unreadPromise,agedUnreadPromise,todayBillingPromise,monthBillingPromise,codeBillingPromise,monthAgePromise]);
+  const codeRegistrationsPromise=codeSnapshotEnabled?partnerGet(acquisitionRegistrationUrl(date))
+    .then(html=>parseAcquisitionRegistrations(html,date)).catch(error=>{
+      console.warn('WARNING: 集客コード別の登録数・年確数を取得できません。 '+safeFetchFailure(error));
+      return {};
+    }):Promise.resolve({});
+  const [boxUnread,agedUnread,todayBilling,monthBilling,codeBilling,monthAge,codeRegistrations] = await Promise.all([
+    unreadPromise,agedUnreadPromise,todayBillingPromise,monthBillingPromise,codeBillingPromise,monthAgePromise,codeRegistrationsPromise,
+  ]);
   if (!collectionWindowValid(start,new Date())) throw new Error('取得が4分以上経過、または日付が変わりました。追記しません。');
   const row = carryForwardZeros(buildSnapshotRow({timestamp,sent,received,senders,logins,payers,amount,broadcastSent,broadcastReceived,maleReceived,maleReceivers,clicks,registrations,currentDau,currentReceived,currentCohortPayers,currentCohortAmount,priorDau,priorReceived,priorCohortPayers,priorCohortAmount,allUsagePt,paymentPoints,voluntaryLeaves,ageVerifications}),previous);
   // Realtime is not cumulative: preserve genuine zero and never copy stale values.
@@ -545,8 +552,11 @@ async function main() {
   row[31]=todayPair[31]; row[32]=todayPair[32];
   row.push(...boxUnread,...agedUnread,...todayBilling,...monthBilling);
   if(codeSnapshotEnabled){
-    row.push(codeSnapshotCell(clicksByCode,codeBilling));
-    console.log(JSON.stringify({acquisitionCodeSnapshot:{timestamp,clickCodes:Object.keys(clicksByCode??{}).length,billingCodes:Object.keys(codeBilling).length}}));
+    row.push(codeSnapshotCell(clicksByCode,codeBilling,codeRegistrations));
+    const available=code=>({registration:codeRegistrations[code]?.map(Number.isSafeInteger)??[],billing:codeBilling[code]?.map(Number.isSafeInteger)??[]});
+    console.log(JSON.stringify({acquisitionCodeSnapshot:{timestamp,clickCodes:Object.keys(clicksByCode??{}).length,
+      billingCodes:Object.keys(codeBilling).length,registrationCodes:Object.keys(codeRegistrations).length,
+      none:available('none'),yahoo:available('yahoo')}}));
   }
   if(monthAgeEnabled)row.push(...monthAge);
   const endColumn=monthAgeEnabled?'CG':codeSnapshotEnabled?'CE':monthBillingEnabled?'CD':todayBillingEnabled?'CB':'BZ';
