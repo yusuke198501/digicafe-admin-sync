@@ -1,7 +1,28 @@
-import {MEDIA} from './advertising-domain.mjs';
+import {DC_FIELDS,MEDIA} from './advertising-domain.mjs';
+import {adCodeMetricKey,parseAdCodeDailyValues} from './dc-daily-parsers.js';
 
 export const CODE_SNAPSHOT_HEADER='集客コード別30分実績';
 export const MONTH_AGE_HEADERS=['当月登録者数（年確集計）','当月登録者の年確数'];
+const trackedCodes=[{code:'none',name:''},{code:'yahoo',name:''},...MEDIA];
+
+export function acquisitionRegistrationUrl(date){
+ const url=new URL('https://log.digicafe.jp/partner/ad/code');
+ url.search=new URLSearchParams({category:'1',sex:'0',registed_at_start:date,registed_at_end:date,search:'',keywords:'',term:'d',sum:'集計'});
+ return url.href;
+}
+
+export function parseAcquisitionRegistrations(html,date){
+ const source=parseAdCodeDailyValues(html,new Date(date));
+ const read=(code,metric)=>{
+  const value=source.get(adCodeMetricKey(code,metric));
+  if(Number.isSafeInteger(value)&&value>=0)return value;
+  return value==='-'||value==='－'?0:null;
+ };
+ return Object.fromEntries(trackedCodes.flatMap(({code})=>{
+  const counts=[read(code,DC_FIELDS.maleRegistrations),read(code,DC_FIELDS.maleVerified)];
+  return counts.some(count=>count!==null)?[[code,counts]]:[];
+ }));
+}
 
 export async function enableMonthAgeColumns(sheets,spreadsheetId,width){
  const sheetId=1467610996;
@@ -33,7 +54,7 @@ export async function enableAcquisitionCodeColumn(sheets,spreadsheetId,width){
 
 export async function collectCodeBilling(fetchCode,{deadline=Date.now()+85_000}={}){
  const results={};
- const codes=MEDIA.map(media=>media.code);
+ const codes=trackedCodes.map(media=>media.code);
  let index=0;
  await Promise.all(Array.from({length:4},async()=>{
   while(index<codes.length&&Date.now()<deadline){
@@ -45,11 +66,13 @@ export async function collectCodeBilling(fetchCode,{deadline=Date.now()+85_000}=
  return results;
 }
 
-export function codeSnapshotCell(byCode,billing){
- const values=MEDIA.flatMap(({code,name})=>{
+export function codeSnapshotCell(byCode,billing,registration){
+ const values=trackedCodes.flatMap(({code,name})=>{
   const clicks=byCode?.[code]??null;
   const [payers=null,amount=null]=billing?.[code]??[];
-  return clicks!==null||payers!==null||amount!==null?[[code,name,clicks,payers,amount]]:[];
+  const [registered=null,verified=null]=registration?.[code]??[];
+  const counts=[clicks,payers,amount,registered,verified];
+  return counts.some(count=>count!==null)?[[code,name,...counts]]:[];
  });
  return values.length?JSON.stringify(values):'';
 }

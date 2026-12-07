@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {fetchClickSummary} from './cats-clicks.js';
 import {cohortSalesUrl,parseCohortSales} from './sync-sheet8.js';
-import {codeSnapshotCell} from './acquisition-code-snapshot.mjs';
+import {acquisitionRegistrationUrl,codeSnapshotCell,collectCodeBilling,parseAcquisitionRegistrations} from './acquisition-code-snapshot.mjs';
 
 const date='2026-12-07';
 const ad={clientId:'8',clientName:'NORG',contentName:'デジカフェ',siteId:'2522',contentId:'8352',partnerId:'42'};
@@ -30,6 +30,26 @@ test('verifies separate register and payment dates and the echoed code before ac
 
 test('serializes confirmed zero separately from unavailable billing and clicks',()=>{
  const rows=JSON.parse(codeSnapshotCell({tec744:0},{tec923:[1,3600]}));
- assert.deepEqual(rows.find(([code])=>code==='tec744').slice(2),[0,null,null]);
- assert.deepEqual(rows.find(([code])=>code==='tec923').slice(2),[null,1,3600]);
+ assert.deepEqual(rows.find(([code])=>code==='tec744').slice(2),[0,null,null,null,null]);
+ assert.deepEqual(rows.find(([code])=>code==='tec923').slice(2),[null,1,3600,null,null]);
+});
+
+test('uses the male registration-day report and collects none and yahoo independently',async()=>{
+ const url=new URL(acquisitionRegistrationUrl(date));
+ assert.deepEqual(['sex','registed_at_start','registed_at_end','term'].map(key=>url.searchParams.get(key)),['0',date,date,'d']);
+ const labels='<div>アクセス(unique)</div><div>男性登録数</div><div>男性年認完了数</div>';
+ const codeRow=(code,values)=>`<tr><td>広告コード： ${code}</td><td>${labels}</td><td>${values}</td></tr>`;
+ const html=`<table><tr><th>広告コード</th><th>項目</th><th>${date}</th></tr>
+  ${codeRow('none','<div>15</div><div>6</div><div>3</div>')}
+  ${codeRow('yahoo','<div>5</div><div>－</div>')}
+ </table>`;
+ const registration=parseAcquisitionRegistrations(html,date);
+ assert.deepEqual(registration,{none:[6,3],yahoo:[0,null]});
+ const billing=await collectCodeBilling(async code=>{
+  if(code==='none')return [2,5400];
+  if(code==='yahoo')return [0,0];
+  throw Error('unavailable');
+ });
+ const rows=JSON.parse(codeSnapshotCell({},billing,registration));
+ assert.deepEqual(rows,[['none','',null,2,5400,6,3],['yahoo','',null,0,0,0,null]]);
 });
