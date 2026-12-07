@@ -27,6 +27,7 @@ import { hourlyVoluntaryLeaves, fetchVoluntaryLeaves } from './voluntary-leaves.
 
 const BASE = 'https://log.digicafe.jp/partner/';
 const SHEET = "'シート8'";
+const TODAY_BILLING_HEADERS = ['当日登録の当日課金者数','当日登録の当日課金額'];
 export function validateSnapshotDestination(sheets) {
   const sheet = sheets?.find(s => s.properties?.sheetId === 1467610996)?.properties;
   if (!sheet || sheet.title !== 'シート8' || sheet.gridProperties?.columnCount < 78) throw new Error('シート8の書き込み先を確認できません。');
@@ -244,7 +245,7 @@ export function parseCohortMail(html) {
   });
 }
 export function cohortSalesUrl(date, previousMonth = false) {
-  const cohort = new URL(cohortMailUrl(date, previousMonth)).searchParams;
+  const cohort = new URL(previousMonth === 'today' ? todayRegistrationMailUrl(date) : cohortMailUrl(date, previousMonth)).searchParams;
   const url = new URL('http://log.digicafe.jp:8081/admin/data/user/sales');
   url.search = new URLSearchParams({start:date,end:date,code:'',frm:'',reg_start:cohort.get('created_at_start'),reg_end:cohort.get('created_at_end'),reg_flg:'1',sex:'0',sum:'集計'});
   return url.href;
@@ -387,6 +388,9 @@ async function main() {
     console.log('GA4-only collection complete; normal metrics run every 30 minutes.');
     return;
   }
+  const gridWidth=metadata.data.sheets.find(s=>s.properties?.sheetId===1467610996).properties.gridProperties.columnCount;
+  const todayBillingHeader=gridWidth<80?[]:(await sheets.spreadsheets.values.get({spreadsheetId,range:`${SHEET}!CA1:CB1`,valueRenderOption:'UNFORMATTED_VALUE'}).catch(()=>null))?.data.values?.[0]??[];
+  const todayBillingEnabled=TODAY_BILLING_HEADERS.every((label,i)=>todayBillingHeader[i]===label);
   if (!finalSnapshot && timestamps.slice(-100).some(r => slot(String(r[0])) === slot(timestamp))) { await refreshCohortLoginCharts(sheets,spreadsheetId); await refreshGa4Chart(sheets,spreadsheetId); console.log('SKIPPED: snapshot for this 5-minute slot exists; charts refreshed'); return; }
   let previous;
   for (let i=timestamps.length-1;i>=0;i--) {
@@ -444,7 +448,12 @@ async function main() {
   const ptUrl = new URL('status/pt',BASE);
   ptUrl.search = new URLSearchParams({action_start:date,action_end:date,created_at_start:date,created_at_end:date,sum:'集計'});
   const ptHtml = partnerGet(ptUrl.href).catch(()=>null);
-  const publicGet=(url,label)=>networkRetry(label,async()=>{const remaining=start.getTime()+225000-Date.now();if(remaining<=0)throw new Error('Collection deadline');return axios.get(url,{timeout:Math.min(90000,remaining),maxRedirects:0,headers:{'User-Agent':'Mozilla/5.0'}});},{attempts:2});
+  const publicGet=(url,label,timeout=90000)=>networkRetry(label,async()=>{const remaining=start.getTime()+225000-Date.now();if(remaining<=0)throw new Error('Collection deadline');return axios.get(url,{timeout:Math.min(timeout,remaining),maxRedirects:0,headers:{'User-Agent':'Mozilla/5.0'}});},{attempts:2});
+  const todayBillingPromise=todayBillingEnabled?publicGet(cohortSalesUrl(date,'today'),'same-day registration billing',12_000)
+    .then(response=>parseCohortSales(response.data,date,'today')).catch(error=>{
+      console.warn('WARNING: 当日登録の当日課金を取得できません。CA:CBを空欄で記録します。 '+safeFetchFailure(error));
+      return ['',''];
+    }):Promise.resolve([]);
   const [allUsagePt] = await collectMetric('V 有料男性全利用Pt',1,async()=>[parsePaidMaleAllUsagePt(await ptHtml,{iso:date})]);
   // This endpoint has no partner navigation/logout link; validate its actual
   // form conditions and summary table instead. Never send credentials to it.
@@ -486,7 +495,7 @@ async function main() {
     }catch{console.warn('WARNING: 登録月別ログイン数の過去値読込に失敗。確認済みの直前行のみ使用します。');}
     cohortLogins=carryForwardCohortLogins(cohortLogins,history,timestamp);
   }
-  const [boxUnread,agedUnread] = await Promise.all([unreadPromise,agedUnreadPromise]);
+  const [boxUnread,agedUnread,todayBilling] = await Promise.all([unreadPromise,agedUnreadPromise,todayBillingPromise]);
   if (!collectionWindowValid(start,new Date())) throw new Error('取得が4分以上経過、または日付が変わりました。追記しません。');
   const row = carryForwardZeros(buildSnapshotRow({timestamp,sent,received,senders,logins,payers,amount,broadcastSent,broadcastReceived,maleReceived,maleReceivers,clicks,registrations,currentDau,currentReceived,currentCohortPayers,currentCohortAmount,priorDau,priorReceived,priorCohortPayers,priorCohortAmount,allUsagePt,paymentPoints,voluntaryLeaves,ageVerifications}),previous);
   // Realtime is not cumulative: preserve genuine zero and never copy stale values.
@@ -499,8 +508,9 @@ async function main() {
   row.push(todayDau,todayReceived);
   const todayPair = carryForwardZeros([timestamp,...Array(30).fill(''),todayDau,todayReceived],previous);
   row[31]=todayPair[31]; row[32]=todayPair[32];
-  row.push(...boxUnread,...agedUnread);
-  const result = finalSnapshot ? await saveFinalSnapshot(sheets,spreadsheetId,timestamps,row) : await sheets.spreadsheets.values.append({spreadsheetId,range:`${SHEET}!A:BZ`,valueInputOption:'RAW',insertDataOption:'INSERT_ROWS',requestBody:{values:[row]}});
+  row.push(...boxUnread,...agedUnread,...todayBilling);
+  const endColumn=todayBillingEnabled?'CB':'BZ';
+  const result = finalSnapshot ? await saveFinalSnapshot(sheets,spreadsheetId,timestamps,row) : await sheets.spreadsheets.values.append({spreadsheetId,range:`${SHEET}!A:${endColumn}`,valueInputOption:'RAW',insertDataOption:'INSERT_ROWS',requestBody:{values:[row]}});
   const range = result.data.updates?.updatedRange;
   if (!range) throw new Error('追記結果の範囲がありません。');
   const read = (await sheets.spreadsheets.values.get({spreadsheetId,range,valueRenderOption:'UNFORMATTED_VALUE'})).data.values;
