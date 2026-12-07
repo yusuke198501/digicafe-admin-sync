@@ -30,7 +30,6 @@ jobs:
           node-version: 22
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: node scripts/probe-advertising.mjs
-        if: ${{ inputs.inspect_pair != 'user-retention' }}
         env:
           INSPECT_PAIR: ${{ inputs.inspect_pair }}
           START_DATE: ${{ inputs.start_date }}
@@ -38,13 +37,8 @@ jobs:
           CATS_API_TOKEN: ${{ secrets.CATS_API_TOKEN }}
           LOG_ACCOUNT: ${{ secrets.LOG_ACCOUNT }}
           LOG_PASSWORD: ${{ secrets.LOG_PASSWORD }}
-      - run: node scripts/probe-user-retention.mjs
-        if: ${{ inputs.inspect_pair == 'user-retention' }}
-        env:
-          LOG_ACCOUNT: ${{ secrets.LOG_ACCOUNT }}
-          LOG_PASSWORD: ${{ secrets.LOG_PASSWORD }}
       - uses: actions/upload-artifact@v4
-        if: ${{ always() && inputs.inspect_pair != 'user-retention' }}
+        if: always()
         with:
           name: advertising-reconciliation
           path: advertising-probe.json
