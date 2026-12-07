@@ -20,8 +20,8 @@ import * as cheerio from 'cheerio';
 import { google } from 'googleapis';
 import { pathToFileURL } from 'node:url';
 import { fetchClickSummary } from './cats-clicks.js';
-import {codeSnapshotCell,collectCodeBilling,enableAcquisitionCodeColumn} from './acquisition-code-snapshot.mjs';
-import { parseKaidanMetrics } from './kaidan-report.js';
+import {codeSnapshotCell,collectCodeBilling,enableAcquisitionCodeColumn,enableMonthAgeColumns} from './acquisition-code-snapshot.mjs';
+import {parseKaidanMetrics,parseKaidanMonth} from './kaidan-report.js';
 import { parsePaidMaleAllUsagePt } from './gross-sales-report.js';
 import { fetchPaymentPoints } from './payment-points.js';
 import { hourlyVoluntaryLeaves, fetchVoluntaryLeaves } from './voluntary-leaves.js';
@@ -207,9 +207,9 @@ export function carryForwardCohortLogins(values, history, timestamp, warn=messag
   return result;
 }
 function required(name) { if (!process.env[name]) throw new Error(`${name} is missing`); return process.env[name]; }
-export function registrationUrl(date) {
+export function registrationUrl(date,from=date) {
   const url=new URL('kaidan',BASE);
-  url.search=new URLSearchParams({category:'1',sex:'0',registed_at_start:date,registed_at_end:date,search:'',keywords:'',term:'d',sum:'集計'});
+  url.search=new URLSearchParams({category:'1',sex:'0',registed_at_start:from,registed_at_end:date,search:'',keywords:'',term:'d',sum:'集計'});
   return url.href;
 }
 export function parseRegistrationMetrics(html,date) {
@@ -403,6 +403,9 @@ async function main() {
   const codeSnapshotEnabled=monthBillingEnabled&&await enableAcquisitionCodeColumn(sheets,spreadsheetId,gridWidth).catch(()=>{
     console.warn('WARNING: 集客コード別30分実績の列を確認できません。');return false;
   });
+  const monthAgeEnabled=codeSnapshotEnabled&&await enableMonthAgeColumns(sheets,spreadsheetId,Math.max(83,gridWidth)).catch(()=>{
+    console.warn('WARNING: 当月登録者の年確列を確認できません。');return false;
+  });
   let previous;
   for (let i=timestamps.length-1;i>=0;i--) {
     const candidate = String(timestamps[i][0]);
@@ -425,6 +428,16 @@ async function main() {
   });
   const pool=createPartnerReportPool({account:required('LOG_ACCOUNT'),password:required('LOG_PASSWORD'),deadline:start.getTime()+225000});
   const partnerGet=url=>pool.get(url);
+  // The finalized previous-day run executes after midnight. Keep age totals
+  // for the actual observation date rather than attaching newer cohort status to it.
+  const monthAgePromise=monthAgeEnabled&&!finalSnapshot?partnerGet(registrationUrl(date,date.slice(0,7)+'-01'))
+    .then(html=>{
+      const value=parseKaidanMonth(html,date);
+      console.log(JSON.stringify({monthlyAgeVerification:{date,...value}}));
+      return [value.registrations,value.ageVerifications];
+    }).catch(error=>{
+      console.warn('WARNING: 当月登録者の年確実績は空欄です。 '+safeFetchFailure(error));return ['',''];
+    }):Promise.resolve(['','']);
   // Unread is an instantaneous stock: retain real zero, leave failures blank,
   // and never write next-day current values into a historical final snapshot.
   const unreadPromise=finalSnapshot?Promise.resolve(Array(36).fill('')):partnerGet(BOX_UNREAD_URL).then(html=>{
@@ -517,7 +530,7 @@ async function main() {
     }catch{console.warn('WARNING: 登録月別ログイン数の過去値読込に失敗。確認済みの直前行のみ使用します。');}
     cohortLogins=carryForwardCohortLogins(cohortLogins,history,timestamp);
   }
-  const [boxUnread,agedUnread,todayBilling,monthBilling,codeBilling] = await Promise.all([unreadPromise,agedUnreadPromise,todayBillingPromise,monthBillingPromise,codeBillingPromise]);
+  const [boxUnread,agedUnread,todayBilling,monthBilling,codeBilling,monthAge] = await Promise.all([unreadPromise,agedUnreadPromise,todayBillingPromise,monthBillingPromise,codeBillingPromise,monthAgePromise]);
   if (!collectionWindowValid(start,new Date())) throw new Error('取得が4分以上経過、または日付が変わりました。追記しません。');
   const row = carryForwardZeros(buildSnapshotRow({timestamp,sent,received,senders,logins,payers,amount,broadcastSent,broadcastReceived,maleReceived,maleReceivers,clicks,registrations,currentDau,currentReceived,currentCohortPayers,currentCohortAmount,priorDau,priorReceived,priorCohortPayers,priorCohortAmount,allUsagePt,paymentPoints,voluntaryLeaves,ageVerifications}),previous);
   // Realtime is not cumulative: preserve genuine zero and never copy stale values.
@@ -535,7 +548,8 @@ async function main() {
     row.push(codeSnapshotCell(clicksByCode,codeBilling));
     console.log(JSON.stringify({acquisitionCodeSnapshot:{timestamp,clickCodes:Object.keys(clicksByCode??{}).length,billingCodes:Object.keys(codeBilling).length}}));
   }
-  const endColumn=codeSnapshotEnabled?'CE':monthBillingEnabled?'CD':todayBillingEnabled?'CB':'BZ';
+  if(monthAgeEnabled)row.push(...monthAge);
+  const endColumn=monthAgeEnabled?'CG':codeSnapshotEnabled?'CE':monthBillingEnabled?'CD':todayBillingEnabled?'CB':'BZ';
   const result = finalSnapshot ? await saveFinalSnapshot(sheets,spreadsheetId,timestamps,row) : await sheets.spreadsheets.values.append({spreadsheetId,range:`${SHEET}!A:${endColumn}`,valueInputOption:'RAW',insertDataOption:'INSERT_ROWS',requestBody:{values:[row]}});
   const range = result.data.updates?.updatedRange;
   if (!range) throw new Error('追記結果の範囲がありません。');

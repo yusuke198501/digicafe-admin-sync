@@ -1,6 +1,21 @@
 import {MEDIA} from './advertising-domain.mjs';
 
 export const CODE_SNAPSHOT_HEADER='集客コード別30分実績';
+export const MONTH_AGE_HEADERS=['当月登録者数（年確集計）','当月登録者の年確数'];
+
+export async function enableMonthAgeColumns(sheets,spreadsheetId,width){
+ const sheetId=1467610996;
+ if(width>=85){
+  const result=await sheets.spreadsheets.values.get({spreadsheetId,range:"'シート8'!CF1:CG1",valueRenderOption:'UNFORMATTED_VALUE'});
+  return MONTH_AGE_HEADERS.every((label,i)=>result.data.values?.[0]?.[i]===label);
+ }
+ if(width!==83)return false;
+ await sheets.spreadsheets.batchUpdate({spreadsheetId,requestBody:{requests:[
+  {appendDimension:{sheetId,dimension:'COLUMNS',length:2}},
+  {updateCells:{start:{sheetId,rowIndex:0,columnIndex:83},rows:[{values:MONTH_AGE_HEADERS.map(stringValue=>({userEnteredValue:{stringValue}}))}],fields:'userEnteredValue'}},
+ ]}});
+ return true;
+}
 
 export async function enableAcquisitionCodeColumn(sheets,spreadsheetId,width){
  if(width<82)return false;
