@@ -154,6 +154,14 @@ test('same-day registration billing filters both dates and rejects a monthly res
   assert.deepEqual(parseCohortSales(salesFixture(date,'today'),date,'today'),[5,30000]);
   assert.throws(()=>parseCohortSales(salesFixture(date),date,'today'),/検索期間/);
 });
+test('month-to-date billing covers the entire month to the selected day',()=>{
+  const date='2026-12-07',scope='monthToDate';
+  const params=new URL(cohortSalesUrl(date,scope)).searchParams;
+  for(const key of ['start','reg_start'])assert.equal(params.get(key),'2026-12-01');
+  for(const key of ['end','reg_end'])assert.equal(params.get(key),date);
+  assert.deepEqual(parseCohortSales(salesFixture(date,scope),date,scope),[5,30000]);
+  assert.throws(()=>parseCohortSales(salesFixture(date),date,scope),/検索期間/);
+});
 test('cohort sales rejects wrong filters, missing totals and inconsistent data',()=>{
   const html=salesFixture();
   for(const bad of [html.replace('name="sex" value="0" checked','name="sex" value="1" checked'),html.replace('name="reg_flg" value="1" checked','name="reg_flg" value="1"'),html.replace('30,000','30,001'),html.replace('<td>5</td>','<td>-</td>'),html.replace('name="end" value="2026-10-20"','name="end" value="2026-10-21"'),'<html>ログイン</html>']) assert.throws(()=>parseCohortSales(bad,'2026-10-20'));
