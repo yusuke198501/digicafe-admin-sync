@@ -23,8 +23,7 @@ function metricHeaderIndex(row, kind) {
 function dateRowMatches(value, date) {
   const cell = normalized(value);
   if (!cell) return false;
-  if (cell.startsWith(date.iso) || cell.startsWith(date.display)) return true;
-  return cell.startsWith(date.label);
+  return [date.iso,date.display,date.label].some(prefix=>cell.startsWith(prefix)&&!/^\d/.test(cell.slice(prefix.length)));
 }
 
 function numericCell(value, label) {
@@ -121,7 +120,25 @@ function parseStackedSummaryTable($, date) {
  * same filtered endpoint. Ambiguous multi-date tables are rejected.
  */
 export function parseKaidanMetrics(html, date) {
-  const $ = cheerio.load(html);
+  return metricsForDate(cheerio.load(html),date,false);
+}
+
+export function parseKaidanMonth(html, endDate) {
+  const $=cheerio.load(html);
+  const [year,month,end]=endDate.split('-').map(Number);
+  const totals={registrations:0,ageVerifications:0};
+  for(let day=1;day<=end;day++){
+    const iso=endDate.slice(0,8)+String(day).padStart(2,'0');
+    const row=metricsForDate($,{iso,display:iso.replaceAll('-','/'),label:`${month}/${day}`},true);
+    if(![row.registrations,row.ageVerifications].every(value=>Number.isSafeInteger(value)&&value>=0)||row.ageVerifications>row.registrations)
+      throw new Error(`${year}/${month}/${day} の男性登録・年確集計値が不正です。`);
+    totals.registrations+=row.registrations;
+    totals.ageVerifications+=row.ageVerifications;
+  }
+  return totals;
+}
+
+function metricsForDate($,date,requireDate) {
   const stackedSummary = parseStackedSummaryTable($, date);
   if (stackedSummary) return stackedSummary;
   const tables = $('table').toArray().map((table) => expandedRows($, table));
@@ -141,8 +158,8 @@ export function parseKaidanMetrics(html, date) {
       const datedRows = dataRows.filter((row) => row.some((cell) => dateRowMatches(cell, date)));
       let selected = datedRows.length === 1 ? datedRows[0] : null;
       if (datedRows.length > 1) throw new Error(`${date.display} に一致する登録・年確データが複数あります。`);
-      if (!selected && dataRows.length === 1) selected = dataRows[0];
-      if (!selected && dataRows.length > 1) {
+      if (!requireDate && !selected && dataRows.length === 1) selected = dataRows[0];
+      if (!requireDate && !selected && dataRows.length > 1) {
         throw new Error(`${date.display} の登録・年確データを日別表から特定できません。`);
       }
       if (!selected) continue;
@@ -162,7 +179,7 @@ export function parseKaidanMetrics(html, date) {
 
   // Some report variants show each metric as a label/value row, with the
   // date filter reducing the page to a single selected day.
-  if (registration === null || ageVerification === null) {
+  if (!requireDate && (registration === null || ageVerification === null)) {
     const tableRows = tables.flat();
     const rowRegistration = labelValue(tableRows, 'registration');
     const rowAgeVerification = labelValue(tableRows, 'age');
