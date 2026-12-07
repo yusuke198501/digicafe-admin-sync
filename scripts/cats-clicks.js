@@ -1,3 +1,5 @@
+import {MEDIA} from './advertising-domain.mjs';
+
 const ENDPOINT = 'https://afad-api-shiba.catsys.jp/log/click/listspan';
 
 export function clickWindows(timestamp) {
@@ -9,19 +11,25 @@ export function clickWindows(timestamp) {
   });
 }
 
-export function parseClickCount(data) {
+function validatedClickLogs(data) {
   const errors = data?.errors;
   if (errors && (typeof errors !== 'object' || Object.keys(errors).length)) throw new Error('クリックAPIがエラーを返しました。');
   const logs = data?.params?.logs, total = Number(data?.params?.totalNum);
   if (!Array.isArray(logs) || data.params.totalNum == null || !Number.isSafeInteger(total) || total < 0 || total !== logs.length) throw new Error('クリックログが全件取得できません。');
   if (logs.some(l=>!l || typeof l.clientName !== 'string' || typeof l.contentName !== 'string')) throw new Error('クリックログの広告情報が不正です。');
   // Advertiser ID 8 and NORG were confirmed by the live API verification.
-  return logs.filter(l => String(l.clientId)==='8' && l.clientName.trim().toLowerCase()==='norg' && l.contentName.includes('デジカフェ')).length;
+  return logs.filter(l => String(l.clientId)==='8' && l.clientName.trim().toLowerCase()==='norg' && l.contentName.includes('デジカフェ'));
 }
 
-export async function fetchClickCount(timestamp, token, {request=fetch,pause=ms=>new Promise(r=>setTimeout(r,ms))}={}) {
+export function parseClickCount(data) {
+  return validatedClickLogs(data).length;
+}
+
+export async function fetchClickSummary(timestamp, token, {request=fetch,pause=ms=>new Promise(r=>setTimeout(r,ms))}={}) {
   if (!token) throw new Error('CATS_API_TOKEN is missing');
   let clicks = 0;
+  let hasIdentifiers = true;
+  const byCode = Object.fromEntries(MEDIA.map(media=>[media.code,0]));
   const overall = AbortSignal.timeout(75000);
   const windows = clickWindows(timestamp);
   for (let i=0;i<windows.length;i++) {
@@ -34,7 +42,20 @@ export async function fetchClickCount(timestamp, token, {request=fetch,pause=ms=
       if (!response.ok) throw new Error();
       data = await response.json();
     } catch { throw new Error('クリックAPIへの接続または応答の読み取りに失敗しました。'); }
-    clicks += parseClickCount(data);
+    const logs=validatedClickLogs(data);
+    clicks+=logs.length;
+    for(const log of logs){
+      const ids=[log.siteId,log.contentId,log.partnerId].map(String);
+      if(ids.some(id=>!/^\d+$/.test(id))){hasIdentifiers=false;continue;}
+      const [siteId,contentId,partnerId]=ids;
+      const matches=MEDIA.filter(media=>media.siteId===siteId&&media.contentId===contentId&&(media.agency!=='キャナル'||partnerId==='42'));
+      if(matches.length>1){hasIdentifiers=false;continue;}
+      if(matches.length===1)byCode[matches[0].code]++;
+    }
   }
-  return clicks;
+  return {clicks,byCode:hasIdentifiers?byCode:null};
+}
+
+export async function fetchClickCount(timestamp, token, options) {
+  return (await fetchClickSummary(timestamp,token,options)).clicks;
 }

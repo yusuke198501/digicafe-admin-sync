@@ -19,7 +19,8 @@ import { refreshAgeChart } from './age-verification-chart.js';
 import * as cheerio from 'cheerio';
 import { google } from 'googleapis';
 import { pathToFileURL } from 'node:url';
-import { fetchClickCount } from './cats-clicks.js';
+import { fetchClickSummary } from './cats-clicks.js';
+import {codeSnapshotCell,collectCodeBilling,enableAcquisitionCodeColumn} from './acquisition-code-snapshot.mjs';
 import { parseKaidanMetrics } from './kaidan-report.js';
 import { parsePaidMaleAllUsagePt } from './gross-sales-report.js';
 import { fetchPaymentPoints } from './payment-points.js';
@@ -245,18 +246,19 @@ export function parseCohortMail(html) {
     return number(rows[index+1][col].replace(/(?:人|通)$/,''));
   });
 }
-export function cohortSalesUrl(date, scope = false) {
+export function cohortSalesUrl(date, scope = false, frm = '') {
   const cohort = new URL(scope === 'today' ? todayRegistrationMailUrl(date) : cohortMailUrl(date, scope === true)).searchParams;
   const registrationStart = cohort.get('created_at_start');
   const url = new URL('http://log.digicafe.jp:8081/admin/data/user/sales');
-  url.search = new URLSearchParams({start:scope==='monthToDate'?registrationStart:date,end:date,code:'',frm:'',reg_start:registrationStart,reg_end:cohort.get('created_at_end'),reg_flg:'1',sex:'0',sum:'集計'});
+  url.search = new URLSearchParams({start:scope==='monthToDate'?registrationStart:date,end:date,code:'',frm,reg_start:registrationStart,reg_end:cohort.get('created_at_end'),reg_flg:'1',sex:'0',sum:'集計'});
   return url.href;
 }
-export function parseCohortSales(html, date, scope = false) {
+export function parseCohortSales(html, date, scope = false, frm = '') {
   const $ = cheerio.load(html);
-  const expected = new URL(cohortSalesUrl(date, scope)).searchParams;
+  const expected = new URL(cohortSalesUrl(date, scope, frm)).searchParams;
   const form = $('input[name="start"]').closest('form');
   if (form.length !== 1) throw new Error('登録月別課金の検索フォームがありません。');
+  if (frm && (form.find('[name="frm"]').length!==1 || form.find('[name="frm"]').val()!==frm)) throw new Error('集客コードの検索条件が一致しません。');
   for (const name of ['start','end','reg_start','reg_end']) {
     if (form.find(`input[name="${name}"]`).attr('value') !== expected.get(name)) throw new Error('登録月別課金の検索期間が一致しません。');
   }
@@ -270,7 +272,9 @@ export function parseCohortSales(html, date, scope = false) {
     const pair = ['人','￥'].map(label => {
       const matching = rows.filter(r => r[0]?.replace('¥','￥') === label);
       if (matching.length !== 1) throw new Error('登録月別課金の合計が一意ではありません。');
-      const row = matching[0], total = number(row.at(-1));
+      const row = matching[0];
+      if(row.length!==rows[0].length)throw new Error('課金の内訳列が一致しません。');
+      const total = frm && row.slice(1).every(v=>v==='') ? 0 : number(row.at(-1));
       const sum = row.slice(1,-1).reduce((a,s) => a + number(s || '0'),0);
       if (sum !== total) throw new Error('登録月別課金の内訳と合計が一致しません。');
       return total;
@@ -278,6 +282,7 @@ export function parseCohortSales(html, date, scope = false) {
     totals.push(pair);
   }
   if (totals.length !== 1) throw new Error('登録月別課金の集計表が一意ではありません。');
+  if(frm && (totals[0][0]===0)!==(totals[0][1]===0))throw new Error('コード別の課金者数と金額が一致しません。');
   return totals[0]; // [期間内の課金者実人数, 課金額]。課金期間と登録期間を別々に検証済み。
 }
 export function buildSnapshotRow(v) {
@@ -395,6 +400,9 @@ async function main() {
   const todayBillingEnabled=TODAY_BILLING_HEADERS.every((label,i)=>billingHeaders[i]===label);
   const monthBillingEnabled=todayBillingEnabled&&MONTH_BILLING_HEADERS.every((label,i)=>billingHeaders[i+2]===label);
   if (!finalSnapshot && timestamps.slice(-100).some(r => slot(String(r[0])) === slot(timestamp))) { await refreshCohortLoginCharts(sheets,spreadsheetId); await refreshGa4Chart(sheets,spreadsheetId); console.log('SKIPPED: snapshot for this 5-minute slot exists; charts refreshed'); return; }
+  const codeSnapshotEnabled=monthBillingEnabled&&await enableAcquisitionCodeColumn(sheets,spreadsheetId,gridWidth).catch(()=>{
+    console.warn('WARNING: 集客コード別30分実績の列を確認できません。');return false;
+  });
   let previous;
   for (let i=timestamps.length-1;i>=0;i--) {
     const candidate = String(timestamps[i][0]);
@@ -459,6 +467,11 @@ async function main() {
     }):Promise.resolve([]);
   const todayBillingPromise=billingOrBlank(todayBillingEnabled,'today','CA:CB');
   const monthBillingPromise=billingOrBlank(monthBillingEnabled,'monthToDate','CC:CD');
+  const codeBillingPromise=codeSnapshotEnabled?collectCodeBilling(async(code,timeout)=>{
+    const response=await axios.get(cohortSalesUrl(date,'today',code),{timeout,maxRedirects:0,headers:{'User-Agent':'Mozilla/5.0'}});
+    return parseCohortSales(response.data,date,'today',code);
+  },{deadline:start.getTime()+105_000}):Promise.resolve({});
+  let clicksByCode=null;
   const [allUsagePt] = await collectMetric('V 有料男性全利用Pt',1,async()=>[parsePaidMaleAllUsagePt(await ptHtml,{iso:date})]);
   // This endpoint has no partner navigation/logout link; validate its actual
   // form conditions and summary table instead. Never send credentials to it.
@@ -471,7 +484,11 @@ async function main() {
       const response = await publicGet(maleReceiveUrl(date),'male received report');
       return parseMaleReceive(response.data,date);
     }),
-    collectMetric('L 広告クリック数',1,async()=>[await fetchClickCount(timestamp,process.env.CATS_API_TOKEN)]),
+    collectMetric('L 広告クリック数',1,async()=>{
+      const summary=await fetchClickSummary(timestamp,process.env.CATS_API_TOKEN);
+      clicksByCode=summary.byCode;
+      return [summary.clicks];
+    }),
     collectMetric('M 新規登録数 / Y 年確数',2,async()=>{
       const metrics = parseRegistrationMetrics(await partnerGet(registrationUrl(date)),date);
       return [metrics.registrations,metrics.ageVerifications];
@@ -500,7 +517,7 @@ async function main() {
     }catch{console.warn('WARNING: 登録月別ログイン数の過去値読込に失敗。確認済みの直前行のみ使用します。');}
     cohortLogins=carryForwardCohortLogins(cohortLogins,history,timestamp);
   }
-  const [boxUnread,agedUnread,todayBilling,monthBilling] = await Promise.all([unreadPromise,agedUnreadPromise,todayBillingPromise,monthBillingPromise]);
+  const [boxUnread,agedUnread,todayBilling,monthBilling,codeBilling] = await Promise.all([unreadPromise,agedUnreadPromise,todayBillingPromise,monthBillingPromise,codeBillingPromise]);
   if (!collectionWindowValid(start,new Date())) throw new Error('取得が4分以上経過、または日付が変わりました。追記しません。');
   const row = carryForwardZeros(buildSnapshotRow({timestamp,sent,received,senders,logins,payers,amount,broadcastSent,broadcastReceived,maleReceived,maleReceivers,clicks,registrations,currentDau,currentReceived,currentCohortPayers,currentCohortAmount,priorDau,priorReceived,priorCohortPayers,priorCohortAmount,allUsagePt,paymentPoints,voluntaryLeaves,ageVerifications}),previous);
   // Realtime is not cumulative: preserve genuine zero and never copy stale values.
@@ -514,7 +531,11 @@ async function main() {
   const todayPair = carryForwardZeros([timestamp,...Array(30).fill(''),todayDau,todayReceived],previous);
   row[31]=todayPair[31]; row[32]=todayPair[32];
   row.push(...boxUnread,...agedUnread,...todayBilling,...monthBilling);
-  const endColumn=monthBillingEnabled?'CD':todayBillingEnabled?'CB':'BZ';
+  if(codeSnapshotEnabled){
+    row.push(codeSnapshotCell(clicksByCode,codeBilling));
+    console.log(JSON.stringify({acquisitionCodeSnapshot:{timestamp,clickCodes:Object.keys(clicksByCode??{}).length,billingCodes:Object.keys(codeBilling).length}}));
+  }
+  const endColumn=codeSnapshotEnabled?'CE':monthBillingEnabled?'CD':todayBillingEnabled?'CB':'BZ';
   const result = finalSnapshot ? await saveFinalSnapshot(sheets,spreadsheetId,timestamps,row) : await sheets.spreadsheets.values.append({spreadsheetId,range:`${SHEET}!A:${endColumn}`,valueInputOption:'RAW',insertDataOption:'INSERT_ROWS',requestBody:{values:[row]}});
   const range = result.data.updates?.updatedRange;
   if (!range) throw new Error('追記結果の範囲がありません。');
