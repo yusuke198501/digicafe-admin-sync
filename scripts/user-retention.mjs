@@ -8,6 +8,7 @@ const base='https://log.digicafe.jp/partner/';
 const title='_ユーザー分析_日次';
 const headers=['観測日','観測日時','翌日登録日','翌日対象登録者数','翌日ログイン数','7日後登録日','7日後対象登録者数','7日後ログイン数','活動停止分布'];
 const dayMs=86400000;
+const activityLookbackDays=60;
 const midnight=date=>Date.parse(date+'T00:00:00Z');
 const addDays=(date,n)=>new Date(midnight(date)+n*dayMs).toISOString().slice(0,10);
 const daysBetween=(later,earlier)=>(midnight(later)-midnight(earlier))/dayMs;
@@ -150,13 +151,14 @@ function activityBucket(member,field,day){
 }
 
 export function activityDistribution(members,day,senders=null,payments=null){
- const inactive=members.filter(row=>daysBetween(day,row.registered)>=8);
+ const from=addDays(day,-activityLookbackDays),to=addDays(day,-8);
+ const inactive=members.filter(row=>row.registered>=from&&row.registered<=to);
  const tally=field=>{
   const totals=Array(8).fill(0);
   for(const member of inactive)totals[activityBucket(member,field,day)]++;
   return {recent:totals[6],unknown:totals[7],bins:totals.slice(0,6)};
  };
- const distribution={members:inactive.length,from:addDays(day,-30),to:addDays(day,-8),login:tally('login'),send:tally('send')};
+ const distribution={members:inactive.length,from,to,login:tally('login'),send:tally('send')};
  const mail=senders&&inactive.every(member=>activityBucket(member,'send',day)===7||senders.has(member.id))?senders:null;
  if(mail){
   const unknownDate=inactive.filter(member=>activityBucket(member,'send',day)===7&&mail.has(member.id)).length;
@@ -215,7 +217,7 @@ async function main(){
  const pool=createPartnerReportPool({account:process.env.LOG_ACCOUNT,password:process.env.LOG_PASSWORD,deadline:start.getTime()+85000,log:()=>{}});
  const cohortDays=[addDays(day,-1),addDays(day,-7)];
  const form=await pool.get(new URL('list',base).href);
- const from=addDays(day,-30),to=cohortDays[0];
+ const from=addDays(day,-activityLookbackDays),to=cohortDays[0];
  const end=addDays(day,-8);
  // These existing history endpoints do not receive partner credentials.
  const loadHistory=async(url,parse,label)=>{
