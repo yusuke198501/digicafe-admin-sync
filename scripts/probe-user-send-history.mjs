@@ -6,7 +6,7 @@ import {cohortMailUrl,jstTimestamp,parseMembers,parseCohortMail,maleReceiveUrl} 
 const base='https://log.digicafe.jp/partner/';
 const today=jstTimestamp(new Date()).slice(0,10);
 const day=(s,n)=>new Date(Date.parse(s+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
-const from=day(today,-30),to=day(today,-8);
+const from=day(today,-10),to=day(today,-9);
 const pool=createPartnerReportPool({account:process.env.LOG_ACCOUNT,password:process.env.LOG_PASSWORD,deadline:Date.now()+110000,log:()=>{}});
 const form=await pool.get(base+'list');
 const list=new URL(cohortListUrl(form,from,to));
@@ -45,26 +45,21 @@ function listSummary(label,html){
  console.log(JSON.stringify({label,total:parseMembers(html),markers,filter:names,context,value:input.attr('value')}));
 }
 const probes=[
- ['members',async()=>listSummary('members',await pool.get(list.href))],
+ ['members',async()=>{listSummary('members',await pool.get(list.href));schema('member controls',form);}],
  ...['mailnum'].map(name=>[name,async()=>{
   const url=new URL(base+name);
   url.search=new URL(cohortMailUrl(today)).search;
   for(const [key,value] of Object.entries({mail_start:from,mail_end:today,created_at_start:from,created_at_end:to}))url.searchParams.set(key,value);
   const html=await pool.get(url.href);schema(name,html);
-  const $=cheerio.load(html);
-  const table=$('table').filter((_,t)=>$(t).find('tr').first().children('th,td').first().text().trim()==='ユーザID');
-  const rows=table.find('tr').slice(1).toArray();
-  const pattern=x=>x.trim().replace(/\d+/g,'#').replace(/[^# ()\[\]:/,-]+/g,'x').slice(0,50);
-  const form=$('input[name="mail_start"]').closest('form');
-  const options=['sex','is_create','disp_type'].flatMap(k=>form.find('[name="'+k+'"][checked]').map((_,e)=>[[k,$(e).attr('value')]]).get());
-  const aggregate=parseCohortMail(html);
-  console.log(JSON.stringify({name,aggregate,details:rows.length,options,
-   headers:table.find('tr').first().children('th,td').map((_,c)=>$(c).text().trim()).get(),
-   candidates:rows.slice(0,2).map(r=>$(r).children('td,th').map((_,c)=>{
-    const a=$(c).find('a').first();
-    return {text:pattern($(c).text()),link:pattern(a.text()),attrs:(a.attr('href')||'').replace(/\d+/g,'#').split('?')[0].slice(0,65),colspan:$(c).attr('colspan')};
-   }).get())}));
+  try{console.log(JSON.stringify({name,aggregate:parseCohortMail(html)}));}catch{}
  }]),
+ ['admin male send',async()=>{
+  const url=new URL(maleReceiveUrl(today));
+  for(const [key,value] of Object.entries({type:'1',mail_start:from,mail_end:day(today,1),created_at_start:from,created_at_end:to,is_create:'1'}))url.searchParams.set(key,value);
+  const response=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(22000)});
+  if(!response.ok)throw Error('upstream HTTP');
+  schema('admin male send',await response.text());
+ }],
 ];
 await Promise.all(probes.map(async ([label,inspect])=>{
  try{await inspect();}catch(error){console.log(JSON.stringify({label,failure:safeFetchFailure(error)}));}
