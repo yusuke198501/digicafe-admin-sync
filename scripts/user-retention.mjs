@@ -79,31 +79,23 @@ export function parseSenderHistory(html,from,to,day){
  if(tables.length!==1)throw new SenderHistoryValidationError('男性送信明細を特定できません。');
  const rows=tables.find('tr').toArray();
  const headers=$(rows[0]).children('th,td').map((_,c)=>$(c).text().trim()).get();
- const sentIndex=headers.indexOf('送信数'),regIndex=headers.indexOf('登録日');
- if(sentIndex===-1||regIndex===-1)throw new SenderHistoryValidationError('男性送信明細の列構成が変わりました。');
+ const sentIndex=headers.indexOf('送信数');
+ if(sentIndex===-1)throw new SenderHistoryValidationError('男性送信明細の列構成が変わりました。');
  const senders=new Set(),seen=new Set();
  let messages=0;
- const invalid={id:0,duplicate:0,send:0,registration:0};
  for(const row of rows.slice(1)){
   const cells=$(row).children('td,th');
   if(cells.length!==headers.length)throw new SenderHistoryValidationError('男性送信明細の行が不正です。');
   const id=$(cells[0]).text().trim().match(/^[^\d]*(\d+)$/)?.[1];
   const sentText=$(cells[sentIndex]).text().trim().replaceAll(',','');
-  const registered=datePart($(cells[regIndex]).text());
-  const invalidId=!id, duplicate=seen.has(id), invalidSent=!/^\d+$/.test(sentText),
-   invalidRegistration=!registered||registered<from||registered>to;
-  if(invalidId||duplicate||invalidSent||invalidRegistration){
-   invalid.id+=Number(invalidId);invalid.duplicate+=Number(duplicate);invalid.send+=Number(invalidSent);
-   invalid.registration+=Number(invalidRegistration);
-   continue;
-  }
+  if(!id||seen.has(id)||!/^\d+$/.test(sentText))
+   throw new SenderHistoryValidationError('男性送信明細のID・送信数を確認できません。');
   seen.add(id);
   const sent=Number(sentText);
   if(!Number.isSafeInteger(sent))throw new SenderHistoryValidationError('男性送信明細の送信数が不正です。');
   if(sent>0)senders.add(id);
   messages+=sent;
  }
- if(Object.values(invalid).some(Boolean))throw new SenderHistoryValidationError('男性送信明細の検証に失敗しました。 '+JSON.stringify(invalid));
  const [totalSenders,totalMessages]=parseCohortMail(html);
  if(senders.size!==totalSenders||messages!==totalMessages)throw new SenderHistoryValidationError('男性送信明細と集計数が一致しません。');
  return senders;
@@ -126,6 +118,8 @@ export function activityDistribution(members,day,senders=null){
  };
  const distribution={members:inactive.length,from:addDays(day,-30),to:addDays(day,-8),login:tally('login'),send:tally('send')};
  if(!senders)return distribution;
+ // Registration membership comes from the validated member list. Sender
+ // detail rows may omit their registration date, including for withdrawn users.
  const validSend=member=>member.send&&member.send>=member.registered&&member.send<=day;
  if(inactive.some(member=>validSend(member)&&!senders.has(member.id)))return distribution;
  const unknownDate=inactive.filter(member=>!validSend(member)&&senders.has(member.id)).length;
