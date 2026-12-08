@@ -167,18 +167,27 @@ export function activityDistribution(members,day,senders,payments,{from,to},veri
  if(mail||payments||verified){
   const keys=[0,1,2,3,4,5,6,...(mail?['never','unknownDate']:[7])];
   const groups=Object.fromEntries(keys.map(key=>[key,{mailCount:mail?0:null,payers:payments?0:null,amount:payments?0:null,...(verified?{ageVerified:0}:{})}]));
+  const neverSentLogin=mail?Object.fromEntries(['recent','earlier','unknown'].map(key=>[key,{members:0,ageVerified:verified?0:null}])):null;
   for(const member of eligible){
    const bucket=activityBucket(member,'send',day);
    const key=bucket===7&&mail?(mail.has(member.id)?'unknownDate':'never'):bucket;
    const row=groups[key];
    if(mail)row.mailCount+=mail.get(member.id)??0;
-   if(verified?.has(member.id))row.ageVerified++;
+   const ageVerified=verified?.has(member.id);
+   if(ageVerified)row.ageVerified++;
+   if(key==='never'&&neverSentLogin){
+    const loginBucket=activityBucket(member,'login',day);
+    const loginGroup=neverSentLogin[loginBucket===6?'recent':loginBucket===7?'unknown':'earlier'];
+    loginGroup.members++;
+    if(ageVerified)loginGroup.ageVerified++;
+   }
    if(payments?.has(member.id)){
     row.payers++;
     row.amount+=payments.get(member.id);
    }
   }
   distribution.sendActivity=groups;
+  if(neverSentLogin)distribution.neverSentLogin=neverSentLogin;
  }
  return distribution;
 }
