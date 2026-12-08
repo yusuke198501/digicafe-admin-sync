@@ -57,25 +57,35 @@ export function parseCohortMembers(html,from,to){
  return members;
 }
 
-function senderHistoryUrl(from,to,day){
+export function senderHistoryUrl(from,to,day,{mailStart=from,mailEnd=addDays(day,1)}={}){
  const url=new URL(maleReceiveUrl(day));
- for(const [key,value] of Object.entries({type:'1',mail_start:from,created_at_start:from,created_at_end:to,is_create:'1'}))
+ for(const [key,value] of Object.entries({type:'1',mail_start:mailStart,mail_end:mailEnd,created_at_start:from,created_at_end:to,is_create:'1'}))
   url.searchParams.set(key,value);
  return url;
 }
 
-class ActivityReportError extends Error {}
+export class ActivityReportError extends Error {}
 
-export function parseSenderHistory(html,from,to,day){
+export function parseSenderHistory(html,from,to,day,window){
  const $=cheerio.load(html);
  const form=$('input[name="mail_start"]').closest('form');
- const expected=senderHistoryUrl(from,to,day).searchParams;
+ const expected=senderHistoryUrl(from,to,day,window).searchParams;
  const dates=['mail_start','mail_end','created_at_start','created_at_end'];
  const filters=[['sex','0'],['is_create','1'],['type','1']];
  if(form.length!==1||dates.some(name=>form.find(`input[name="${name}"]`).val()!==expected.get(name))||
    filters.some(([name,value])=>form.find(`input[name="${name}"][value="${value}"]:checked`).length!==1))
   throw new ActivityReportError('男性送信明細の集計条件が一致しません。');
+ const summary=$('table').filter((_,table)=>{
+  const cells=$(table).find('tr').first().children('th,td');
+  return cells.eq(0).text().replace(/\s/g,'')==='メール総数'&&cells.eq(1).text().replace(/\s/g,'')==='人数';
+ });
+ const summaryRows=summary.find('tr');
+ const countText=summaryRows.eq(1).children('td,th').eq(1).text().replace(/[,\s人]/g,'');
+ const totalSenders=/^\d+$/.test(countText)?Number(countText):null;
+ if(summary.length!==1||summaryRows.length!==2||!Number.isSafeInteger(totalSenders))
+  throw new ActivityReportError(`男性送信人数の集計を確認できません。表 ${summary.length} / 行 ${summaryRows.length} / 数値 ${totalSenders!==null}`);
  const tables=$('table').filter((_,t)=>$(t).find('tr').first().children('th,td').first().text().trim()==='ユーザID');
+ if(tables.length===0&&totalSenders===0)return new Map();
  if(tables.length!==1)throw new ActivityReportError('男性送信明細を特定できません。');
  const rows=tables.find('tr').toArray();
  const headers=$(rows[0]).children('th,td').map((_,c)=>$(c).text().trim()).get();
@@ -94,21 +104,12 @@ export function parseSenderHistory(html,from,to,day){
   if(!Number.isSafeInteger(sent))throw new ActivityReportError('男性送信明細の送信数が不正です。');
   if(sent>0)senders.set(id,sent);
  }
- const summary=$('table').filter((_,table)=>{
-  const cells=$(table).find('tr').first().children('th,td');
-  return cells.eq(0).text().replace(/\s/g,'')==='メール総数'&&cells.eq(1).text().replace(/\s/g,'')==='人数';
- });
- const summaryRows=summary.find('tr');
- const countText=summaryRows.eq(1).children('td,th').eq(1).text().replace(/[,\s人]/g,'');
- const totalSenders=/^\d+$/.test(countText)?Number(countText):null;
- if(summary.length!==1||summaryRows.length!==2||!Number.isSafeInteger(totalSenders))
-  throw new ActivityReportError(`男性送信人数の集計を確認できません。表 ${summary.length} / 行 ${summaryRows.length} / 数値 ${totalSenders!==null}`);
  if(senders.size!==totalSenders)
   throw new ActivityReportError(`男性送信明細と集計人数が一致しません。明細 ${senders.size}人 / 集計 ${totalSenders}人`);
  return senders;
 }
 
-function paymentHistoryUrl(from,to,day){
+export function paymentHistoryUrl(from,to,day){
  const url=new URL(cohortSalesUrl(day));
  for(const [key,value] of Object.entries({start:from,reg_start:from,reg_end:to}))url.searchParams.set(key,value);
  return url;
