@@ -2,7 +2,7 @@ import * as cheerio from 'cheerio';
 import {google} from 'googleapis';
 import {pathToFileURL} from 'node:url';
 import {createPartnerReportPool,safeFetchFailure} from './partner-report-pool.js';
-import {jstTimestamp,memberQuery,parseCohortMail,parseMembers,parseRegistrations,registrationUrl} from './sync-sheet8.js';
+import {jstTimestamp,maleReceiveUrl,memberQuery,parseMembers,parseRegistrations,registrationUrl} from './sync-sheet8.js';
 
 const base='https://log.digicafe.jp/partner/';
 const title='_ユーザー分析_日次';
@@ -58,9 +58,9 @@ export function parseCohortMembers(html,from,to){
 }
 
 function senderHistoryUrl(from,to,day){
- const url=new URL('mailnum',base);
- url.search=new URLSearchParams({sex:'0',sort:'times',mail_start:from,mail_end:day,
-  code:'',frm:'',created_at_start:from,created_at_end:to,is_create:'1',disp_type:'',sum:'集計'});
+ const url=new URL(maleReceiveUrl(day));
+ for(const [key,value] of Object.entries({type:'1',mail_start:from,created_at_start:from,created_at_end:to,is_create:'1'}))
+  url.searchParams.set(key,value);
  return url;
 }
 
@@ -71,7 +71,7 @@ export function parseSenderHistory(html,from,to,day){
  const form=$('input[name="mail_start"]').closest('form');
  const expected=senderHistoryUrl(from,to,day).searchParams;
  const dates=['mail_start','mail_end','created_at_start','created_at_end'];
- const filters=[['sex','0'],['is_create','1'],['disp_type','']];
+ const filters=[['sex','0'],['is_create','1'],['type','1']];
  if(form.length!==1||dates.some(name=>form.find(`input[name="${name}"]`).val()!==expected.get(name))||
    filters.some(([name,value])=>form.find(`input[name="${name}"][value="${value}"]:checked`).length!==1))
   throw new SenderHistoryValidationError('男性送信明細の集計条件が一致しません。');
@@ -79,7 +79,7 @@ export function parseSenderHistory(html,from,to,day){
  if(tables.length!==1)throw new SenderHistoryValidationError('男性送信明細を特定できません。');
  const rows=tables.find('tr').toArray();
  const headers=$(rows[0]).children('th,td').map((_,c)=>$(c).text().trim()).get();
- const sentIndex=headers.indexOf('送信数');
+ const sentIndex=headers.indexOf('メール数');
  if(sentIndex===-1)throw new SenderHistoryValidationError('男性送信明細の列構成が変わりました。');
  const senders=new Set(),seen=new Set();
  for(const row of rows.slice(1)){
@@ -94,7 +94,15 @@ export function parseSenderHistory(html,from,to,day){
   if(!Number.isSafeInteger(sent))throw new SenderHistoryValidationError('男性送信明細の送信数が不正です。');
   if(sent>0)senders.add(id);
  }
- const [totalSenders]=parseCohortMail(html);
+ const summary=$('table').filter((_,table)=>{
+  const cells=$(table).find('tr').first().children('th,td');
+  return cells.eq(0).text().trim()==='メール総数'&&cells.eq(1).text().trim()==='人数';
+ });
+ const summaryRows=summary.find('tr');
+ const countText=summaryRows.eq(1).children('td,th').eq(1).text().trim().replace(/[,人]/g,'');
+ const totalSenders=/^\d+$/.test(countText)?Number(countText):null;
+ if(summary.length!==1||summaryRows.length!==2||!Number.isSafeInteger(totalSenders))
+  throw new SenderHistoryValidationError('男性送信人数の集計を確認できません。');
  if(senders.size!==totalSenders)
   throw new SenderHistoryValidationError(`男性送信明細と集計人数が一致しません。明細 ${senders.size}人 / 集計 ${totalSenders}人`);
  return senders;
@@ -162,7 +170,12 @@ async function main(){
  const form=await pool.get(new URL('list',base).href);
  const from=addDays(day,-30),to=cohortDays[0];
  const end=addDays(day,-8);
- const history=pool.get(senderHistoryUrl(from,end,day).href).then(html=>parseSenderHistory(html,from,end,day)).catch(error=>{
+ // This existing aggregate endpoint is read without partner session credentials.
+ const history=fetch(senderHistoryUrl(from,end,day),{redirect:'error',signal:AbortSignal.timeout(35_000)})
+ .then(async response=>{
+  if(!response.ok)throw new SenderHistoryValidationError(`男性送信明細の取得に失敗しました。HTTP ${response.status}`);
+  return parseSenderHistory(await response.text(),from,end,day);
+ }).catch(error=>{
   console.warn('WARNING: 送信履歴による内訳は未取得です。 '+(error instanceof SenderHistoryValidationError?error.message:safeFetchFailure(error)));
   return null;
  });
