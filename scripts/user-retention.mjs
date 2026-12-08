@@ -2,7 +2,7 @@ import * as cheerio from 'cheerio';
 import {google} from 'googleapis';
 import {pathToFileURL} from 'node:url';
 import {createPartnerReportPool,safeFetchFailure} from './partner-report-pool.js';
-import {jstTimestamp,memberQuery,parseMembers,parseRegistrations,registrationUrl} from './sync-sheet8.js';
+import {jstTimestamp,maleReceiveUrl,memberQuery,parseMembers,parseRegistrations,registrationUrl} from './sync-sheet8.js';
 
 const base='https://log.digicafe.jp/partner/';
 const title='_ユーザー分析_日次';
@@ -51,13 +51,64 @@ export function parseCohortMembers(html,from,to){
   seen.add(id);
   const registered=datePart(reg);
   if(!registered||registered<from||registered>to)throw Error('登録日が対象範囲外です。');
-  members.push({registered,login:datePart(login),send:datePart(send)});
+  members.push({id,registered,login:datePart(login),send:datePart(send)});
  }
  if(members.length!==count)throw Error('会員一覧の件数が一致しません。');
  return members;
 }
 
-export function activityDistribution(members,day){
+function senderHistoryUrl(from,to,day){
+ const url=new URL(maleReceiveUrl(day));
+ for(const [key,value] of Object.entries({type:'1',mail_start:from,created_at_start:from,created_at_end:to,is_create:'1'}))
+  url.searchParams.set(key,value);
+ return url;
+}
+
+class SenderHistoryValidationError extends Error {}
+
+export function parseSenderHistory(html,from,to,day){
+ const $=cheerio.load(html);
+ const form=$('input[name="mail_start"]').closest('form');
+ const expected=senderHistoryUrl(from,to,day).searchParams;
+ const dates=['mail_start','mail_end','created_at_start','created_at_end'];
+ const filters=[['sex','0'],['is_create','1'],['type','1']];
+ if(form.length!==1||dates.some(name=>form.find(`input[name="${name}"]`).val()!==expected.get(name))||
+   filters.some(([name,value])=>form.find(`input[name="${name}"][value="${value}"]:checked`).length!==1))
+  throw new SenderHistoryValidationError('男性送信明細の集計条件が一致しません。');
+ const tables=$('table').filter((_,t)=>$(t).find('tr').first().children('th,td').first().text().trim()==='ユーザID');
+ if(tables.length!==1)throw new SenderHistoryValidationError('男性送信明細を特定できません。');
+ const rows=tables.find('tr').toArray();
+ const headers=$(rows[0]).children('th,td').map((_,c)=>$(c).text().trim()).get();
+ const sentIndex=headers.indexOf('メール数');
+ if(sentIndex===-1)throw new SenderHistoryValidationError('男性送信明細の列構成が変わりました。');
+ const senders=new Set(),seen=new Set();
+ for(const row of rows.slice(1)){
+  const cells=$(row).children('td,th');
+  if(cells.length!==headers.length)throw new SenderHistoryValidationError('男性送信明細の行が不正です。');
+  const id=$(cells[0]).text().trim().match(/^[^\d]*(\d+)$/)?.[1];
+  const sentText=$(cells[sentIndex]).text().trim().replaceAll(',','');
+  if(!id||seen.has(id)||!/^\d+$/.test(sentText))
+   throw new SenderHistoryValidationError('男性送信明細のID・送信数を確認できません。');
+  seen.add(id);
+  const sent=Number(sentText);
+  if(!Number.isSafeInteger(sent))throw new SenderHistoryValidationError('男性送信明細の送信数が不正です。');
+  if(sent>0)senders.add(id);
+ }
+ const summary=$('table').filter((_,table)=>{
+  const cells=$(table).find('tr').first().children('th,td');
+  return cells.eq(0).text().replace(/\s/g,'')==='メール総数'&&cells.eq(1).text().replace(/\s/g,'')==='人数';
+ });
+ const summaryRows=summary.find('tr');
+ const countText=summaryRows.eq(1).children('td,th').eq(1).text().replace(/[,\s人]/g,'');
+ const totalSenders=/^\d+$/.test(countText)?Number(countText):null;
+ if(summary.length!==1||summaryRows.length!==2||!Number.isSafeInteger(totalSenders))
+  throw new SenderHistoryValidationError(`男性送信人数の集計を確認できません。表 ${summary.length} / 行 ${summaryRows.length} / 数値 ${totalSenders!==null}`);
+ if(senders.size!==totalSenders)
+  throw new SenderHistoryValidationError(`男性送信明細と集計人数が一致しません。明細 ${senders.size}人 / 集計 ${totalSenders}人`);
+ return senders;
+}
+
+export function activityDistribution(members,day,senders=null){
  const inactive=members.filter(row=>daysBetween(day,row.registered)>=8);
  const tally=field=>{
   const bins=Array(6).fill(0);
@@ -72,7 +123,14 @@ export function activityDistribution(members,day){
   }
   return {recent,unknown,bins};
  };
- return {members:inactive.length,from:addDays(day,-30),to:addDays(day,-8),login:tally('login'),send:tally('send')};
+ const distribution={members:inactive.length,from:addDays(day,-30),to:addDays(day,-8),login:tally('login'),send:tally('send')};
+ if(!senders)return distribution;
+ // Registration membership comes from the validated member list. Sender
+ // detail rows may omit their registration date, including for withdrawn users.
+ const validSend=member=>member.send&&member.send>=member.registered&&member.send<=day;
+ if(inactive.some(member=>validSend(member)&&!senders.has(member.id)))return distribution;
+ const unknownDate=inactive.filter(member=>!validSend(member)&&senders.has(member.id)).length;
+ return {...distribution,sendHistory:{unknownDate,never:distribution.send.unknown-unknownDate}};
 }
 
 export function cohortMeasure(members,day,age,registrations){
@@ -111,14 +169,26 @@ async function main(){
  const cohortDays=[addDays(day,-1),addDays(day,-7)];
  const form=await pool.get(new URL('list',base).href);
  const from=addDays(day,-30),to=cohortDays[0];
- const [members,...totals]=await Promise.all([
+ const end=addDays(day,-8);
+ // This existing aggregate endpoint is read without partner session credentials.
+ const history=fetch(senderHistoryUrl(from,end,day),{redirect:'error',signal:AbortSignal.timeout(35_000)})
+ .then(async response=>{
+  if(!response.ok)throw new SenderHistoryValidationError(`男性送信明細の取得に失敗しました。HTTP ${response.status}`);
+  return parseSenderHistory(await response.text(),from,end,day);
+ }).catch(error=>{
+  console.warn('WARNING: 送信履歴による内訳は未取得です。 '+(error instanceof SenderHistoryValidationError?error.message:safeFetchFailure(error)));
+  return null;
+ });
+ const [members,senders,...totals]=await Promise.all([
   pool.get(cohortListUrl(form,from,to)).then(html=>parseCohortMembers(html,from,to)),
+  history,
   ...cohortDays.map(date=>pool.get(registrationUrl(date)).then(html=>parseRegistrations(html,date))),
  ]);
  const observedAt=jstTimestamp(new Date());
  if(observedAt.slice(0,10)!==day)throw Error('取得中に日付が変わりました。');
  const metrics=[cohortMeasure(members,day,1,totals[0]),cohortMeasure(members,day,7,totals[1])];
- const distribution=activityDistribution(members,day);
+ const distribution=activityDistribution(members,day,senders);
+ if(senders&&!distribution.sendHistory)console.warn('WARNING: 会員一覧の最終送信と送信明細の範囲が一致せず、内訳を保留しました。');
  const row=[day,observedAt,...metrics.flat(),JSON.stringify(distribution)];
  const auth=new google.auth.GoogleAuth({credentials:JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON),scopes:['https://www.googleapis.com/auth/spreadsheets']});
  await save(google.sheets({version:'v4',auth}),process.env.SPREADSHEET_ID,row);

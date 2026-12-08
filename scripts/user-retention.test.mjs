@@ -1,8 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {activityDistribution,cohortMeasure,parseCohortMembers} from './user-retention.mjs';
+import {activityDistribution,cohortMeasure,parseCohortMembers,parseSenderHistory} from './user-retention.mjs';
 
-test('reads the verified cohort list and returns dates only',()=>{
+test('reads the cohort IDs and dates for the in-memory comparison',()=>{
  const from='2026-11-08',to='2026-12-07';
  const form=`<form><input name="sum"><input name="regist_start" value="${from}"><input name="regist_end" value="${to}">
   <input type="radio" name="sex" value="0" checked><input type="radio" name="is_paying" value="0" checked>
@@ -10,9 +10,31 @@ test('reads the verified cohort list and returns dates only',()=>{
  const header='<tr><th>ユーザID</th><th>登録日時</th><th>ログイン日時</th><th>最終送信</th><th>保持Pt(MON)</th></tr>';
  const row='<tr><td>999</td><td>2026-12-07 19:00:00</td><td>2026-12-08 01:00:00</td><td>—</td><td>10</td></tr>';
  const content=`抽出件数 1件<table>${header}${row}</table>`;
- assert.deepEqual(parseCohortMembers(form+content,from,to),[{registered:'2026-12-07',login:'2026-12-08',send:null}]);
+ assert.deepEqual(parseCohortMembers(form+content,from,to),[{id:'999',registered:'2026-12-07',login:'2026-12-08',send:null}]);
  assert.throws(()=>parseCohortMembers(form+content,from,'2026-12-06'),/集計条件/);
  assert.throws(()=>parseCohortMembers(form+content.replace('1件','2件'),from,to),/件数/);
+});
+
+test('joins complete male send details without including user IDs in the aggregate',()=>{
+ const from='2026-11-08',to='2026-11-30',day='2026-12-08';
+ const form=`<form><input name="mail_start" value="${from}"><input name="mail_end" value="2026-12-09">
+  <input name="created_at_start" value="${from}"><input name="created_at_end" value="${to}">
+  <input type="radio" name="sex" value="0" checked><input type="checkbox" name="is_create" value="1" checked>
+  <input type="radio" name="type" value="1" checked></form>`;
+ const summary='<table><tr><th>メール総数</th><th>人数</th></tr><tr><td>8通</td><td>2 人</td></tr></table>';
+ const table='<table><tr><th>ユーザID</th><th>メール数</th><th>登録日</th></tr><tr><td>ID 999</td><td>5</td><td></td></tr><tr><td>ID 456</td><td>3</td><td>2026-11-20</td></tr></table>';
+ const senders=parseSenderHistory(form+summary+table,from,to,day);
+ assert.deepEqual([...senders],['999','456']);
+ assert.throws(()=>parseSenderHistory(form+summary.replace('2 人','3 人')+table,from,to,day),/集計人数/);
+ assert.throws(()=>parseSenderHistory(form+summary+table.replace('ID 456','ID 999'),from,to,day),/ID/);
+ const members=[
+  {id:'999',registered:'2026-11-16',login:day,send:null},
+  {id:'456',registered:'2026-11-20',login:day,send:'2026-12-01'},
+  {id:'789',registered:'2026-11-25',login:day,send:null},
+ ];
+ assert.deepEqual(activityDistribution(members,day,senders).sendHistory,{never:1,unknownDate:1});
+ assert.equal(activityDistribution(members,day,new Set(['999'])).sendHistory,undefined);
+ assert.doesNotMatch(JSON.stringify(activityDistribution(members,day,senders)),/999|456|789/);
 });
 
 test('keeps activity age bands, active accounts, and unknowns distinct',()=>{
