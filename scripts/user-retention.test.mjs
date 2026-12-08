@@ -24,12 +24,15 @@ test('reads the cohort IDs and dates for the in-memory comparison',()=>{
  const from='2026-11-08',to='2026-12-07';
  const form=`<form><input name="sum"><input name="regist_start" value="${from}"><input name="regist_end" value="${to}">
   <input type="radio" name="sex" value="0" checked><input type="radio" name="is_paying" value="0" checked>
+  <input type="radio" name="is_confirmed_identity" value="0" checked>
   <input name="login_start"><input name="login_end"><input name="message_sent_start"><input name="message_sent_end"></form>`;
  const header='<tr><th>ユーザID</th><th>登録日時</th><th>ログイン日時</th><th>最終送信</th><th>保持Pt(MON)</th></tr>';
  const row='<tr><td>999</td><td>2026-12-07 19:00:00</td><td>2026-12-08 01:00:00</td><td>—</td><td>10</td></tr>';
  const content=`抽出件数 1件<table>${header}${row}</table>`;
  assert.deepEqual(parseCohortMembers(form+content,from,to),[{id:'999',registered:'2026-12-07',login:'2026-12-08',send:null}]);
  assert.throws(()=>parseCohortMembers(form+content,from,'2026-12-06'),/集計条件/);
+ assert.throws(()=>parseCohortMembers(form+content,from,to,true),/集計条件/);
+ assert.equal(parseCohortMembers(form.replace('name="is_confirmed_identity" value="0"','name="is_confirmed_identity" value="1"')+content,from,to,true).length,1);
  assert.throws(()=>parseCohortMembers(form+content.replace('1件','2件'),from,to),/件数/);
 });
 
@@ -65,6 +68,10 @@ test('joins complete male send details without including user IDs in the aggrega
  assert.equal(partial.sendHistory,undefined);
  assert.deepEqual(partial.sendActivity[7],{mailCount:null,payers:2,amount:7200});
  assert.doesNotMatch(JSON.stringify(result),/999|456|789/);
+ const withAge=activityDistribution(members,day,senders,payments,{from,to},new Set(['456','789','outside']));
+ assert.equal(withAge.sendActivity.never.ageVerified,1);
+ assert.equal(withAge.sendActivity.unknownDate.ageVerified,0);
+ assert.equal(Object.values(withAge.sendActivity).reduce((total,group)=>total+group.ageVerified,0),2);
 });
 
 test('keeps activity age bands, active accounts, and unknowns distinct',()=>{

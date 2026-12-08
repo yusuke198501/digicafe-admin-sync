@@ -17,14 +17,15 @@ const datePart=value=>{
  return /^\d{4}-\d\d-\d\d$/.test(stamp)&&Number.isFinite(time)&&new Date(time).toISOString().slice(0,10)===stamp?stamp:null;
 };
 
-export function cohortListUrl(form,from,to){
+export function cohortListUrl(form,from,to,verifiedOnly=false){
  const query=memberQuery(form,to,'regist');
  query.set('regist_start',from);query.set('regist_end',to);
  query.set('is_paying','0');
+ if(verifiedOnly)query.set('is_confirmed_identity','1');
  return new URL('list?'+query,base).href;
 }
 
-export function parseCohortMembers(html,from,to){
+export function parseCohortMembers(html,from,to,verifiedOnly=false){
  const $=cheerio.load(html);
  const form=$('input[name="sum"]').closest('form');
  const blank=name=>{
@@ -33,6 +34,7 @@ export function parseCohortMembers(html,from,to){
  };
  if(form.length!==1||form.find('[name="regist_start"]').val()!==from||form.find('[name="regist_end"]').val()!==to||
    !form.find('[name="sex"][value="0"]:checked').length||!form.find('[name="is_paying"][value="0"]:checked').length||
+   form.find(`[name="is_confirmed_identity"][value="${verifiedOnly?'1':'0'}"]:checked`).length!==1||
    !['login_start','login_end','message_sent_start','message_sent_end'].every(blank))
   throw Error('会員一覧の集計条件が一致しません。');
  const count=parseMembers(html);
@@ -149,7 +151,7 @@ function activityBucket(member,field,day){
  return [0,1,3,7,14,Infinity].findIndex(end=>age<=end);
 }
 
-export function activityDistribution(members,day,senders,payments,{from,to}){
+export function activityDistribution(members,day,senders,payments,{from,to},verified=null){
  const eligible=members.filter(row=>row.registered>=from&&row.registered<=to);
  const tally=field=>{
   const totals=Array(8).fill(0);
@@ -162,14 +164,15 @@ export function activityDistribution(members,day,senders,payments,{from,to}){
   const unknownDate=eligible.filter(member=>activityBucket(member,'send',day)===7&&mail.has(member.id)).length;
   distribution.sendHistory={unknownDate,never:distribution.send.unknown-unknownDate};
  }
- if(mail||payments){
+ if(mail||payments||verified){
   const keys=[0,1,2,3,4,5,6,...(mail?['never','unknownDate']:[7])];
-  const groups=Object.fromEntries(keys.map(key=>[key,{mailCount:mail?0:null,payers:payments?0:null,amount:payments?0:null}]));
+  const groups=Object.fromEntries(keys.map(key=>[key,{mailCount:mail?0:null,payers:payments?0:null,amount:payments?0:null,...(verified?{ageVerified:0}:{})}]));
   for(const member of eligible){
    const bucket=activityBucket(member,'send',day);
    const key=bucket===7&&mail?(mail.has(member.id)?'unknownDate':'never'):bucket;
    const row=groups[key];
    if(mail)row.mailCount+=mail.get(member.id)??0;
+   if(verified?.has(member.id))row.ageVerified++;
    if(payments?.has(member.id)){
     row.payers++;
     row.amount+=payments.get(member.id);
@@ -252,16 +255,26 @@ async function main(){
    return null;
   }
  };
+ const loadAgeVerified=async(from,to)=>{
+  try{
+   const html=await pool.get(cohortListUrl(form,from,to,true));
+   return parseCohortMembers(html,from,to,true);
+  }catch(error){
+   console.warn('WARNING: 年齢確認済み会員の明細を確認できません。 '+safeFetchFailure(error));
+   return null;
+  }
+ };
  const [totals,parts]=await Promise.all([
   Promise.all(cohortDays.map(date=>pool.get(registrationUrl(date)).then(html=>parseRegistrations(html,date)))),
   Promise.all(ranges.map(async range=>{
    const {from,to}=range;
-   const [members,senders,payments]=await Promise.all([
+   const [members,senders,payments,verified]=await Promise.all([
     pool.get(cohortListUrl(form,from,to)).then(html=>parseCohortMembers(html,from,to)),
     loadHistory(senderHistoryUrl(from,to,day),parseSenderHistory,'送信履歴 '+from+'〜'+to,range),
     loadHistory(paymentHistoryUrl(from,to,day),parsePaymentHistory,'課金履歴 '+from+'〜'+to,range),
+    loadAgeVerified(from,to),
    ]);
-   return {members,senders,payments};
+   return {members,senders,payments,verified};
   })),
  ]);
  const observedAt=jstTimestamp(new Date());
@@ -273,7 +286,9 @@ async function main(){
   if(new Set(members.map(member=>member.id)).size!==members.length)
    throw new ActivityReportError('登録期間を分けた会員一覧に重複があります。');
   const senders=joinDetails(selected,'senders'),payments=joinDetails(selected,'payments');
-  const result=activityDistribution(members,day,senders,payments,range);
+  const verified=selected.every(part=>part.verified!==null)
+   ?new Set(selected.flatMap(part=>part.verified.map(member=>member.id))):null;
+  const result=activityDistribution(members,day,senders,payments,range,verified);
   if(senders&&!result.sendHistory)console.warn('WARNING: 会員一覧の最終送信と送信明細の範囲が一致せず、内訳を保留しました。');
   return result;
  };
