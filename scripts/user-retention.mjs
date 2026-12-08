@@ -64,6 +64,8 @@ function senderHistoryUrl(from,to,day){
  return url;
 }
 
+class SenderHistoryValidationError extends Error {}
+
 export function parseSenderHistory(html,from,to,day){
  const $=cheerio.load(html);
  const form=$('input[name="mail_start"]').closest('form');
@@ -72,31 +74,31 @@ export function parseSenderHistory(html,from,to,day){
  const filters=[['sex','0'],['is_create','1'],['disp_type','']];
  if(form.length!==1||dates.some(name=>form.find(`input[name="${name}"]`).val()!==expected.get(name))||
    filters.some(([name,value])=>form.find(`input[name="${name}"][value="${value}"]:checked`).length!==1))
-  throw Error('男性送信明細の集計条件が一致しません。');
+  throw new SenderHistoryValidationError('男性送信明細の集計条件が一致しません。');
  const tables=$('table').filter((_,t)=>$(t).find('tr').first().children('th,td').first().text().trim()==='ユーザID');
- if(tables.length!==1)throw Error('男性送信明細を特定できません。');
+ if(tables.length!==1)throw new SenderHistoryValidationError('男性送信明細を特定できません。');
  const rows=tables.find('tr').toArray();
  const headers=$(rows[0]).children('th,td').map((_,c)=>$(c).text().trim()).get();
  const sentIndex=headers.indexOf('送信数'),regIndex=headers.indexOf('登録日');
- if(sentIndex===-1||regIndex===-1)throw Error('男性送信明細の列構成が変わりました。');
+ if(sentIndex===-1||regIndex===-1)throw new SenderHistoryValidationError('男性送信明細の列構成が変わりました。');
  const senders=new Set(),seen=new Set();
  let messages=0;
  for(const row of rows.slice(1)){
   const cells=$(row).children('td,th');
-  if(cells.length!==headers.length)throw Error('男性送信明細の行が不正です。');
+  if(cells.length!==headers.length)throw new SenderHistoryValidationError('男性送信明細の行が不正です。');
   const id=$(cells[0]).text().trim().match(/^[^\d]*(\d+)$/)?.[1];
   const sentText=$(cells[sentIndex]).text().trim().replaceAll(',','');
   const registered=datePart($(cells[regIndex]).text());
   if(!id||seen.has(id)||!/^\d+$/.test(sentText)||!registered||registered<from||registered>to)
-   throw Error('男性送信明細のID・期間・送信数を確認できません。');
+   throw new SenderHistoryValidationError('男性送信明細のID・期間・送信数を確認できません。');
   seen.add(id);
   const sent=Number(sentText);
-  if(!Number.isSafeInteger(sent))throw Error('男性送信明細の送信数が不正です。');
+  if(!Number.isSafeInteger(sent))throw new SenderHistoryValidationError('男性送信明細の送信数が不正です。');
   if(sent>0)senders.add(id);
   messages+=sent;
  }
  const [totalSenders,totalMessages]=parseCohortMail(html);
- if(senders.size!==totalSenders||messages!==totalMessages)throw Error('男性送信明細と集計数が一致しません。');
+ if(senders.size!==totalSenders||messages!==totalMessages)throw new SenderHistoryValidationError('男性送信明細と集計数が一致しません。');
  return senders;
 }
 
@@ -161,7 +163,7 @@ async function main(){
  const from=addDays(day,-30),to=cohortDays[0];
  const end=addDays(day,-8);
  const history=pool.get(senderHistoryUrl(from,end,day).href).then(html=>parseSenderHistory(html,from,end,day)).catch(error=>{
-  console.warn('WARNING: 送信履歴による内訳は未取得です。 '+safeFetchFailure(error));
+  console.warn('WARNING: 送信履歴による内訳は未取得です。 '+(error instanceof SenderHistoryValidationError?error.message:safeFetchFailure(error)));
   return null;
  });
  const [members,senders,...totals]=await Promise.all([
