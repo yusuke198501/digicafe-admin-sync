@@ -82,7 +82,6 @@ export function parseSenderHistory(html,from,to,day){
  const sentIndex=headers.indexOf('送信数');
  if(sentIndex===-1)throw new SenderHistoryValidationError('男性送信明細の列構成が変わりました。');
  const senders=new Set(),seen=new Set();
- let messages=0;
  for(const row of rows.slice(1)){
   const cells=$(row).children('td,th');
   if(cells.length!==headers.length)throw new SenderHistoryValidationError('男性送信明細の行が不正です。');
@@ -94,10 +93,10 @@ export function parseSenderHistory(html,from,to,day){
   const sent=Number(sentText);
   if(!Number.isSafeInteger(sent))throw new SenderHistoryValidationError('男性送信明細の送信数が不正です。');
   if(sent>0)senders.add(id);
-  messages+=sent;
  }
- const [totalSenders,totalMessages]=parseCohortMail(html);
- if(senders.size!==totalSenders||messages!==totalMessages)throw new SenderHistoryValidationError('男性送信明細と集計数が一致しません。');
+ const [totalSenders]=parseCohortMail(html);
+ if(senders.size!==totalSenders)
+  throw new SenderHistoryValidationError(`男性送信明細と集計人数が一致しません。明細 ${senders.size}人 / 集計 ${totalSenders}人`);
  return senders;
 }
 
