@@ -105,3 +105,16 @@ test('cross-tabulates login and age verification only for members confirmed to h
  assert.equal(activityDistribution(members,day,senders,null,range).neverSentLogin.recent.ageVerified,null);
  assert.equal(activityDistribution(members,day,null,null,range).neverSentLogin,undefined);
 });
+
+test('groups last login on day zero or one by code after allowing for the observation window',()=>{
+ const day='2026-12-08',range={from:'2026-11-09',to:day};
+ const members=[
+  {code:'yahoo',registered:'2026-11-30',login:'2026-11-30'},
+  {code:'yahoo',registered:'2026-11-30',login:'2026-12-01'},
+  {code:'yahoo',registered:'2026-12-01',login:'2026-12-01'},
+  {code:'yahoo',registered:'2026-11-30',login:'2026-12-02'},
+  {code:null,registered:'2026-11-28',login:null},
+ ];
+ const result=activityDistribution(members,day,null,null,range);
+ assert.deepEqual(result.earlyLogin,[['yahoo',3,1,1,0],[null,1,0,0,1]]);
+});
