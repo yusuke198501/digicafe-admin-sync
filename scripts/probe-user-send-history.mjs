@@ -14,11 +14,19 @@ function schema(label,html){
  const $=cheerio.load(html);
  const tables=$('table').toArray().flatMap(t=>{
   const rows=$(t).find('tr').filter((_,r)=>$(r).closest('table').get(0)===t).toArray();
-  const heads=rows.slice(0,3).map(r=>$(r).children('th').map((_,c)=>$(c).text().trim()).get()).filter(r=>r.length).map(r=>r.slice(0,15));
+  const heads=rows.slice(0,4).map(r=>$(r).children('th,td').map((_,c)=>{
+   const value=$(c).text().trim().replace(/\s+/g,' ');
+   return /^(全体.*データ|ユーザ[ー]?ID|会員ID|ハンドルネーム|メール(総数|人数|数)|送信数|人数|合計|日時|日付|送信|受信|年齢|性別|登録日時|最終送信)$/.test(value)?value:/^\d+$/.test(value)?'numeric':'';
+  }).get()).filter(r=>r.some(Boolean)).map(r=>r.slice(0,15));
   return heads.length?[[rows.length,heads]]:[];
  }).slice(0,14);
  const fields=$('input[name],select[name]').map((_,x)=>$(x).attr('name')).get();
- console.log(JSON.stringify({label,tables,fields:[...new Set(fields)].slice(0,65)}));
+ const controls=['disp_type','absolute','type','is_create','is_sent'].flatMap(name=>$('[name="'+name+'"]').toArray().flatMap(e=>{
+  const item=$(e);
+  if(item.is('select'))return item.find('option').map((_,o)=>[[$(o).attr('value'),$(o).text().trim()]]).get().map(pair=>[name,...pair]);
+  return [[name,item.attr('type'),item.attr('value'),item.parent().text().trim().replace(/\s+/g,' ').slice(0,48)]];
+ }));
+ console.log(JSON.stringify({label,tables,fields:[...new Set(fields)].slice(0,65),controls}));
 }
 function listSummary(label,html){
  const $=cheerio.load(html);
@@ -37,9 +45,8 @@ function listSummary(label,html){
  console.log(JSON.stringify({label,total:parseMembers(html),markers,filter:names,context,value:input.attr('value')}));
 }
 const probes=[
- ['members',async()=>listSummary('members',await pool.get(list.href))],
- ['sent_count_max=0',async()=>{const url=new URL(list);url.searchParams.set('sent_count_max','0');listSummary('sent_count_max=0',await pool.get(url.href));}],
- ...['mailnum_uf','mailnum'].map(name=>[name,async()=>{
+ ['members',async()=>{listSummary('members',await pool.get(list.href));schema('member controls',form);}],
+ ...['mailnum'].map(name=>[name,async()=>{
   const url=new URL(base+name);
   url.search=new URL(cohortMailUrl(today)).search;
   for(const [key,value] of Object.entries({mail_start:from,mail_end:today,created_at_start:from,created_at_end:to}))url.searchParams.set(key,value);
