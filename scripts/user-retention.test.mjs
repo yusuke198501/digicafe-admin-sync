@@ -26,7 +26,7 @@ test('joins complete male send details without including user IDs in the aggrega
  const senders=parseSenderHistory(form+summary+table,from,to,day);
  assert.deepEqual([...senders],['999','456']);
  assert.throws(()=>parseSenderHistory(form+summary.replace('8通','7通')+table,from,to,day),/集計数/);
- assert.throws(()=>parseSenderHistory(form+summary+table.replace('ID 456','ID 999'),from,to,day),/ID/);
+ assert.throws(()=>parseSenderHistory(form+summary+table.replace('ID 456','ID 999'),from,to,day),/"duplicate":1/);
  const members=[
   {id:'999',registered:'2026-11-16',login:day,send:null},
   {id:'456',registered:'2026-11-20',login:day,send:'2026-12-01'},
