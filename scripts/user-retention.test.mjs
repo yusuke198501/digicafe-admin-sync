@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {activityDistribution,cohortMeasure,parseCohortMembers,parseSenderHistory} from './user-retention.mjs';
+import {activityDistribution,cohortMeasure,parseCohortMembers,parsePaymentHistory,parseSenderHistory} from './user-retention.mjs';
 
 test('reads the cohort IDs and dates for the in-memory comparison',()=>{
  const from='2026-11-08',to='2026-12-07';
@@ -24,7 +24,7 @@ test('joins complete male send details without including user IDs in the aggrega
  const summary='<table><tr><th>メール総数</th><th>人数</th></tr><tr><td>8通</td><td>2 人</td></tr></table>';
  const table='<table><tr><th>ユーザID</th><th>メール数</th><th>登録日</th></tr><tr><td>ID 999</td><td>5</td><td></td></tr><tr><td>ID 456</td><td>3</td><td>2026-11-20</td></tr></table>';
  const senders=parseSenderHistory(form+summary+table,from,to,day);
- assert.deepEqual([...senders],['999','456']);
+ assert.deepEqual([...senders],[['999',5],['456',3]]);
  assert.throws(()=>parseSenderHistory(form+summary.replace('2 人','3 人')+table,from,to,day),/集計人数/);
  assert.throws(()=>parseSenderHistory(form+summary+table.replace('ID 456','ID 999'),from,to,day),/ID/);
  const members=[
@@ -32,9 +32,21 @@ test('joins complete male send details without including user IDs in the aggrega
   {id:'456',registered:'2026-11-20',login:day,send:'2026-12-01'},
   {id:'789',registered:'2026-11-25',login:day,send:null},
  ];
- assert.deepEqual(activityDistribution(members,day,senders).sendHistory,{never:1,unknownDate:1});
- assert.equal(activityDistribution(members,day,new Set(['999'])).sendHistory,undefined);
- assert.doesNotMatch(JSON.stringify(activityDistribution(members,day,senders)),/999|456|789/);
+ const daySales=`<form><input name="start" value="${from}"><input name="end" value="${day}">
+  <input name="reg_start" value="${from}"><input name="reg_end" value="${to}">
+  <input type="radio" name="sex" value="0" checked><input type="checkbox" name="reg_flg" value="1" checked></form>
+  <table><tr><th>区切り</th><th>小計</th><th>合計</th></tr><tr><th>人</th><td>2</td><td>2</td></tr><tr><th>￥</th><td>7,200</td><td>7,200</td></tr></table>
+  <table><tr><th>ユーザID</th><th>課金額</th></tr><tr><td>789</td><td>3,600</td></tr><tr><td>999</td><td>3,600</td></tr></table>`;
+ const payments=parsePaymentHistory(daySales,from,to,day);
+ assert.throws(()=>parsePaymentHistory(daySales.replace('<td>3,600</td>','<td>3,000</td>'),from,to,day),/一致/);
+ const result=activityDistribution(members,day,senders,payments);
+ assert.deepEqual(result.sendHistory,{never:1,unknownDate:1});
+ assert.deepEqual(result.sendActivity.never,{mailCount:0,payers:1,amount:3600});
+ assert.deepEqual(result.sendActivity.unknownDate,{mailCount:5,payers:1,amount:3600});
+ const partial=activityDistribution(members,day,new Map([['999',5]]),payments);
+ assert.equal(partial.sendHistory,undefined);
+ assert.deepEqual(partial.sendActivity[7],{mailCount:null,payers:2,amount:7200});
+ assert.doesNotMatch(JSON.stringify(result),/999|456|789/);
 });
 
 test('keeps activity age bands, active accounts, and unknowns distinct',()=>{

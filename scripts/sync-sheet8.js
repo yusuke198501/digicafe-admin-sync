@@ -254,8 +254,11 @@ export function cohortSalesUrl(date, scope = false, frm = '') {
   return url.href;
 }
 export function parseCohortSales(html, date, scope = false, frm = '') {
+  return parseCohortSalesReport(html,new URL(cohortSalesUrl(date, scope, frm)).searchParams,{allowBlank:!!frm});
+}
+export function parseCohortSalesReport(html, expected, {allowBlank=false}={}){
   const $ = cheerio.load(html);
-  const expected = new URL(cohortSalesUrl(date, scope, frm)).searchParams;
+  const frm=expected.get('frm');
   const form = $('input[name="start"]').closest('form');
   if (form.length !== 1) throw new Error('登録月別課金の検索フォームがありません。');
   if (frm && (form.find('[name="frm"]').length!==1 || form.find('[name="frm"]').val()!==frm)) throw new Error('集客コードの検索条件が一致しません。');
@@ -274,7 +277,7 @@ export function parseCohortSales(html, date, scope = false, frm = '') {
       if (matching.length !== 1) throw new Error('登録月別課金の合計が一意ではありません。');
       const row = matching[0];
       if(row.length!==rows[0].length)throw new Error('課金の内訳列が一致しません。');
-      const total = frm && row.slice(1).every(v=>v==='') ? 0 : number(row.at(-1));
+      const total = allowBlank && row.slice(1).every(v=>v==='') ? 0 : number(row.at(-1));
       const sum = row.slice(1,-1).reduce((a,s) => a + number(s || '0'),0);
       if (sum !== total) throw new Error('登録月別課金の内訳と合計が一致しません。');
       return total;
@@ -282,7 +285,7 @@ export function parseCohortSales(html, date, scope = false, frm = '') {
     totals.push(pair);
   }
   if (totals.length !== 1) throw new Error('登録月別課金の集計表が一意ではありません。');
-  if(frm && (totals[0][0]===0)!==(totals[0][1]===0))throw new Error('コード別の課金者数と金額が一致しません。');
+  if(allowBlank && (totals[0][0]===0)!==(totals[0][1]===0))throw new Error('課金者数と金額が一致しません。');
   return totals[0]; // [期間内の課金者実人数, 課金額]。課金期間と登録期間を別々に検証済み。
 }
 export function buildSnapshotRow(v) {
