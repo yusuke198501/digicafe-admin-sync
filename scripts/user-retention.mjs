@@ -8,7 +8,6 @@ const base='https://log.digicafe.jp/partner/';
 const title='_ユーザー分析_日次';
 const headers=['観測日','観測日時','翌日登録日','翌日対象登録者数','翌日ログイン数','7日後登録日','7日後対象登録者数','7日後ログイン数','活動停止分布'];
 const dayMs=86400000;
-const activityLookbackDays=60;
 const midnight=date=>Date.parse(date+'T00:00:00Z');
 const addDays=(date,n)=>new Date(midnight(date)+n*dayMs).toISOString().slice(0,10);
 const daysBetween=(later,earlier)=>(midnight(later)-midnight(earlier))/dayMs;
@@ -150,24 +149,23 @@ function activityBucket(member,field,day){
  return [0,1,3,7,14,Infinity].findIndex(end=>age<=end);
 }
 
-export function activityDistribution(members,day,senders=null,payments=null){
- const from=addDays(day,-activityLookbackDays),to=addDays(day,-8);
- const inactive=members.filter(row=>row.registered>=from&&row.registered<=to);
+export function activityDistribution(members,day,senders,payments,{from,to}){
+ const eligible=members.filter(row=>row.registered>=from&&row.registered<=to);
  const tally=field=>{
   const totals=Array(8).fill(0);
-  for(const member of inactive)totals[activityBucket(member,field,day)]++;
+  for(const member of eligible)totals[activityBucket(member,field,day)]++;
   return {recent:totals[6],unknown:totals[7],bins:totals.slice(0,6)};
  };
- const distribution={members:inactive.length,from,to,login:tally('login'),send:tally('send')};
- const mail=senders&&inactive.every(member=>activityBucket(member,'send',day)===7||senders.has(member.id))?senders:null;
+ const distribution={members:eligible.length,from,to,login:tally('login'),send:tally('send')};
+ const mail=senders&&eligible.every(member=>activityBucket(member,'send',day)===7||senders.has(member.id))?senders:null;
  if(mail){
-  const unknownDate=inactive.filter(member=>activityBucket(member,'send',day)===7&&mail.has(member.id)).length;
+  const unknownDate=eligible.filter(member=>activityBucket(member,'send',day)===7&&mail.has(member.id)).length;
   distribution.sendHistory={unknownDate,never:distribution.send.unknown-unknownDate};
  }
  if(mail||payments){
   const keys=[0,1,2,3,4,5,6,...(mail?['never','unknownDate']:[7])];
   const groups=Object.fromEntries(keys.map(key=>[key,{mailCount:mail?0:null,payers:payments?0:null,amount:payments?0:null}]));
-  for(const member of inactive){
+  for(const member of eligible){
    const bucket=activityBucket(member,'send',day);
    const key=bucket===7&&mail?(mail.has(member.id)?'unknownDate':'never'):bucket;
    const row=groups[key];
@@ -180,6 +178,25 @@ export function activityDistribution(members,day,senders=null,payments=null){
   distribution.sendActivity=groups;
  }
  return distribution;
+}
+
+export function activityPeriods(day){
+ const [year,month]=day.split('-').map(Number);
+ return {
+  recent30:{from:addDays(day,-29),to:day},
+  calendar:{from:new Date(Date.UTC(year,month-3,1)).toISOString().slice(0,10),to:day},
+ };
+}
+
+export function joinDetails(parts,key){
+ if(parts.some(part=>part[key]===null))return null;
+ const result=new Map();
+ // The reports can contain IDs outside the current member list for that range.
+ // Match only the confirmed registration cohort before combining periods.
+ for(const part of parts)for(const {id} of part.members){
+  if(part[key].has(id))result.set(id,part[key].get(id));
+ }
+ return result;
 }
 
 export function cohortMeasure(members,day,age,registrations){
@@ -217,30 +234,50 @@ async function main(){
  const pool=createPartnerReportPool({account:process.env.LOG_ACCOUNT,password:process.env.LOG_PASSWORD,deadline:start.getTime()+85000,log:()=>{}});
  const cohortDays=[addDays(day,-1),addDays(day,-7)];
  const form=await pool.get(new URL('list',base).href);
- const from=addDays(day,-activityLookbackDays),to=cohortDays[0];
- const end=addDays(day,-8);
+ const periods=activityPeriods(day);
+ const ranges=[periods.recent30];
+ for(let to=addDays(periods.recent30.from,-1);to>=periods.calendar.from;){
+  const from=[periods.calendar.from,addDays(to,-29)].sort().at(-1);
+  ranges.push({from,to});
+  to=addDays(from,-1);
+ }
  // These existing history endpoints do not receive partner credentials.
- const loadHistory=async(url,parse,label)=>{
+ const loadHistory=async(url,parse,label,{from,to})=>{
   try{
    const response=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(35_000)});
    if(!response.ok)throw new ActivityReportError(`HTTP ${response.status}`);
-   return parse(await response.text(),from,end,day);
+   return parse(await response.text(),from,to,day);
   }catch(error){
    console.warn(`WARNING: ${label}は未取得です。 `+(error instanceof ActivityReportError?error.message:safeFetchFailure(error)));
    return null;
   }
  };
- const [members,senders,payments,...totals]=await Promise.all([
-  pool.get(cohortListUrl(form,from,to)).then(html=>parseCohortMembers(html,from,to)),
-  loadHistory(senderHistoryUrl(from,end,day),parseSenderHistory,'送信履歴'),
-  loadHistory(paymentHistoryUrl(from,end,day),parsePaymentHistory,'課金履歴'),
-  ...cohortDays.map(date=>pool.get(registrationUrl(date)).then(html=>parseRegistrations(html,date))),
+ const [totals,parts]=await Promise.all([
+  Promise.all(cohortDays.map(date=>pool.get(registrationUrl(date)).then(html=>parseRegistrations(html,date)))),
+  Promise.all(ranges.map(async range=>{
+   const {from,to}=range;
+   const [members,senders,payments]=await Promise.all([
+    pool.get(cohortListUrl(form,from,to)).then(html=>parseCohortMembers(html,from,to)),
+    loadHistory(senderHistoryUrl(from,to,day),parseSenderHistory,'送信履歴 '+from+'〜'+to,range),
+    loadHistory(paymentHistoryUrl(from,to,day),parsePaymentHistory,'課金履歴 '+from+'〜'+to,range),
+   ]);
+   return {members,senders,payments};
+  })),
  ]);
  const observedAt=jstTimestamp(new Date());
  if(observedAt.slice(0,10)!==day)throw Error('取得中に日付が変わりました。');
- const metrics=[cohortMeasure(members,day,1,totals[0]),cohortMeasure(members,day,7,totals[1])];
- const distribution=activityDistribution(members,day,senders,payments);
- if(senders&&!distribution.sendHistory)console.warn('WARNING: 会員一覧の最終送信と送信明細の範囲が一致せず、内訳を保留しました。');
+ const recent=[parts[0]];
+ const metrics=[cohortMeasure(recent[0].members,day,1,totals[0]),cohortMeasure(recent[0].members,day,7,totals[1])];
+ const summarize=(selected,range)=>{
+  const members=selected.flatMap(part=>part.members);
+  if(new Set(members.map(member=>member.id)).size!==members.length)
+   throw new ActivityReportError('登録期間を分けた会員一覧に重複があります。');
+  const senders=joinDetails(selected,'senders'),payments=joinDetails(selected,'payments');
+  const result=activityDistribution(members,day,senders,payments,range);
+  if(senders&&!result.sendHistory)console.warn('WARNING: 会員一覧の最終送信と送信明細の範囲が一致せず、内訳を保留しました。');
+  return result;
+ };
+ const distribution={recent30:summarize(recent,periods.recent30),calendar:summarize(parts,periods.calendar)};
  const row=[day,observedAt,...metrics.flat(),JSON.stringify(distribution)];
  const auth=new google.auth.GoogleAuth({credentials:JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON),scopes:['https://www.googleapis.com/auth/spreadsheets']});
  await save(google.sheets({version:'v4',auth}),process.env.SPREADSHEET_ID,row);
@@ -248,6 +285,6 @@ async function main(){
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)main().catch(error=>{
- console.error('User retention collection failed: '+safeFetchFailure(error));
+ console.error('User retention collection failed: '+(error instanceof ActivityReportError?error.message:safeFetchFailure(error)));
  process.exitCode=1;
 });

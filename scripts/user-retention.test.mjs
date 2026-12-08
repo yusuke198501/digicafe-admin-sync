@@ -1,6 +1,24 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {activityDistribution,cohortMeasure,parseCohortMembers,parsePaymentHistory,parseSenderHistory} from './user-retention.mjs';
+import {activityDistribution,activityPeriods,cohortMeasure,joinDetails,parseCohortMembers,parsePaymentHistory,parseSenderHistory} from './user-retention.mjs';
+
+test('matches each detail report to its confirmed registration cohort before combining',()=>{
+ const parts=[
+  {members:[{id:'1'}],payments:new Map([['1',300],['2',120],['3',200]])},
+  {members:[{id:'2'}],payments:new Map([['2',600],['1',40]])},
+ ];
+ assert.deepEqual([...joinDetails(parts,'payments')],[['1',300],['2',600]]);
+ assert.equal(joinDetails([parts[0],{...parts[1],payments:null}],'payments'),null);
+});
+
+test('anchors both registration periods on the same observation day across a year boundary',()=>{
+ const day='2027-01-02';
+ const periods=activityPeriods(day);
+ assert.deepEqual(periods,{recent30:{from:'2026-12-04',to:day},calendar:{from:'2026-11-01',to:day}});
+ const members=['2026-10-31','2026-11-01','2026-12-03','2026-12-04',day,'2027-01-03'].map((registered,id)=>({registered,id,send:null,login:null}));
+ assert.equal(activityDistribution(members,day,new Map(),new Map(),periods.recent30).sendHistory.never,2);
+ assert.equal(activityDistribution(members,day,new Map(),new Map(),periods.calendar).sendHistory.never,4);
+});
 
 test('reads the cohort IDs and dates for the in-memory comparison',()=>{
  const from='2026-11-08',to='2026-12-07';
@@ -39,11 +57,11 @@ test('joins complete male send details without including user IDs in the aggrega
   <table><tr><th>ユーザID</th><th>課金額</th></tr><tr><td>789</td><td>3,600</td></tr><tr><td>999</td><td>3,600</td></tr></table>`;
  const payments=parsePaymentHistory(daySales,from,to,day);
  assert.throws(()=>parsePaymentHistory(daySales.replace('<td>3,600</td>','<td>3,000</td>'),from,to,day),/一致/);
- const result=activityDistribution(members,day,senders,payments);
+ const result=activityDistribution(members,day,senders,payments,{from,to});
  assert.deepEqual(result.sendHistory,{never:1,unknownDate:1});
  assert.deepEqual(result.sendActivity.never,{mailCount:0,payers:1,amount:3600});
  assert.deepEqual(result.sendActivity.unknownDate,{mailCount:5,payers:1,amount:3600});
- const partial=activityDistribution(members,day,new Map([['999',5]]),payments);
+ const partial=activityDistribution(members,day,new Map([['999',5]]),payments,{from,to});
  assert.equal(partial.sendHistory,undefined);
  assert.deepEqual(partial.sendActivity[7],{mailCount:null,payers:2,amount:7200});
  assert.doesNotMatch(JSON.stringify(result),/999|456|789/);
@@ -60,6 +78,6 @@ test('keeps activity age bands, active accounts, and unknowns distinct',()=>{
  assert.deepEqual(cohortMeasure(rows,day,1,2),['2026-12-07',2,1]);
  assert.deepEqual(cohortMeasure(rows,day,7,1),['2026-12-01',1,0]);
  assert.throws(()=>cohortMeasure(rows,day,1,0),/登録者数/);
- assert.deepEqual(activityDistribution(rows,day),{members:2,from:'2026-10-09',to:'2026-11-30',
+ assert.deepEqual(activityDistribution(rows,day,null,null,{from:'2026-10-09',to:'2026-11-30'}),{members:2,from:'2026-10-09',to:'2026-11-30',
   login:{recent:1,unknown:0,bins:[1,0,0,0,0,0]},send:{recent:0,unknown:1,bins:[0,0,1,0,0,0]}});
 });
