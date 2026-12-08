@@ -96,13 +96,13 @@ export function parseSenderHistory(html,from,to,day){
  }
  const summary=$('table').filter((_,table)=>{
   const cells=$(table).find('tr').first().children('th,td');
-  return cells.eq(0).text().trim()==='メール総数'&&cells.eq(1).text().trim()==='人数';
+  return cells.eq(0).text().replace(/\s/g,'')==='メール総数'&&cells.eq(1).text().replace(/\s/g,'')==='人数';
  });
  const summaryRows=summary.find('tr');
- const countText=summaryRows.eq(1).children('td,th').eq(1).text().trim().replace(/[,人]/g,'');
+ const countText=summaryRows.eq(1).children('td,th').eq(1).text().replace(/[,\s人]/g,'');
  const totalSenders=/^\d+$/.test(countText)?Number(countText):null;
  if(summary.length!==1||summaryRows.length!==2||!Number.isSafeInteger(totalSenders))
-  throw new SenderHistoryValidationError('男性送信人数の集計を確認できません。');
+  throw new SenderHistoryValidationError(`男性送信人数の集計を確認できません。表 ${summary.length} / 行 ${summaryRows.length} / 数値 ${totalSenders!==null}`);
  if(senders.size!==totalSenders)
   throw new SenderHistoryValidationError(`男性送信明細と集計人数が一致しません。明細 ${senders.size}人 / 集計 ${totalSenders}人`);
  return senders;

@@ -21,11 +21,11 @@ test('joins complete male send details without including user IDs in the aggrega
   <input name="created_at_start" value="${from}"><input name="created_at_end" value="${to}">
   <input type="radio" name="sex" value="0" checked><input type="checkbox" name="is_create" value="1" checked>
   <input type="radio" name="type" value="1" checked></form>`;
- const summary='<table><tr><th>メール総数</th><th>人数</th></tr><tr><td>8通</td><td>2人</td></tr></table>';
+ const summary='<table><tr><th>メール総数</th><th>人数</th></tr><tr><td>8通</td><td>2 人</td></tr></table>';
  const table='<table><tr><th>ユーザID</th><th>メール数</th><th>登録日</th></tr><tr><td>ID 999</td><td>5</td><td></td></tr><tr><td>ID 456</td><td>3</td><td>2026-11-20</td></tr></table>';
  const senders=parseSenderHistory(form+summary+table,from,to,day);
  assert.deepEqual([...senders],['999','456']);
- assert.throws(()=>parseSenderHistory(form+summary.replace('2人','3人')+table,from,to,day),/集計人数/);
+ assert.throws(()=>parseSenderHistory(form+summary.replace('2 人','3 人')+table,from,to,day),/集計人数/);
  assert.throws(()=>parseSenderHistory(form+summary+table.replace('ID 456','ID 999'),from,to,day),/ID/);
  const members=[
   {id:'999',registered:'2026-11-16',login:day,send:null},
