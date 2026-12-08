@@ -88,3 +88,20 @@ test('keeps activity age bands, active accounts, and unknowns distinct',()=>{
  assert.deepEqual(activityDistribution(rows,day,null,null,{from:'2026-10-09',to:'2026-11-30'}),{members:2,from:'2026-10-09',to:'2026-11-30',
   login:{recent:1,unknown:0,bins:[1,0,0,0,0,0]},send:{recent:0,unknown:1,bins:[0,0,1,0,0,0]}});
 });
+
+test('cross-tabulates login and age verification only for members confirmed to have never sent',()=>{
+ const day='2026-12-08',range={from:'2026-11-09',to:day};
+ const members=[
+  {id:'recent',registered:'2026-11-20',login:'2026-12-02',send:null},
+  {id:'earlier',registered:'2026-11-20',login:'2026-12-01',send:null},
+  {id:'unknown',registered:'2026-11-20',login:null,send:null},
+  {id:'sent',registered:'2026-11-20',login:day,send:null},
+ ];
+ const senders=new Map([['sent',1]]);
+ const result=activityDistribution(members,day,senders,null,range,new Set(['recent','sent']));
+ assert.deepEqual(result.neverSentLogin,{
+  recent:{members:1,ageVerified:1},earlier:{members:1,ageVerified:0},unknown:{members:1,ageVerified:0},
+ });
+ assert.equal(activityDistribution(members,day,senders,null,range).neverSentLogin.recent.ageVerified,null);
+ assert.equal(activityDistribution(members,day,null,null,range).neverSentLogin,undefined);
+});
