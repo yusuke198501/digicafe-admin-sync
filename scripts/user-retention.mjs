@@ -188,12 +188,13 @@ export function activityPeriods(day){
  };
 }
 
-function joinDetails(parts,key){
+export function joinDetails(parts,key){
  if(parts.some(part=>part[key]===null))return null;
  const result=new Map();
- for(const part of parts)for(const [id,value] of part[key]){
-  if(result.has(id))throw new ActivityReportError('登録期間を分けた明細に重複があります。');
-  result.set(id,value);
+ // The reports can contain IDs outside the current member list for that range.
+ // Match only the confirmed registration cohort before combining periods.
+ for(const part of parts)for(const {id} of part.members){
+  if(part[key].has(id))result.set(id,part[key].get(id));
  }
  return result;
 }

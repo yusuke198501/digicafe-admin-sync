@@ -1,6 +1,15 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {activityDistribution,activityPeriods,cohortMeasure,parseCohortMembers,parsePaymentHistory,parseSenderHistory} from './user-retention.mjs';
+import {activityDistribution,activityPeriods,cohortMeasure,joinDetails,parseCohortMembers,parsePaymentHistory,parseSenderHistory} from './user-retention.mjs';
+
+test('matches each detail report to its confirmed registration cohort before combining',()=>{
+ const parts=[
+  {members:[{id:'1'}],payments:new Map([['1',300],['2',120],['3',200]])},
+  {members:[{id:'2'}],payments:new Map([['2',600],['1',40]])},
+ ];
+ assert.deepEqual([...joinDetails(parts,'payments')],[['1',300],['2',600]]);
+ assert.equal(joinDetails([parts[0],{...parts[1],payments:null}],'payments'),null);
+});
 
 test('anchors both registration periods on the same observation day across a year boundary',()=>{
  const day='2027-01-02';
