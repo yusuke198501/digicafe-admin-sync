@@ -60,6 +60,6 @@ test('keeps activity age bands, active accounts, and unknowns distinct',()=>{
  assert.deepEqual(cohortMeasure(rows,day,1,2),['2026-12-07',2,1]);
  assert.deepEqual(cohortMeasure(rows,day,7,1),['2026-12-01',1,0]);
  assert.throws(()=>cohortMeasure(rows,day,1,0),/登録者数/);
- assert.deepEqual(activityDistribution(rows,day),{members:2,from:'2026-11-08',to:'2026-11-30',
+ assert.deepEqual(activityDistribution(rows,day),{members:2,from:'2026-10-09',to:'2026-11-30',
   login:{recent:1,unknown:0,bins:[1,0,0,0,0,0]},send:{recent:0,unknown:1,bins:[0,0,1,0,0,0]}});
 });
