@@ -42,6 +42,7 @@ export function parseCohortMembers(html,from,to,verifiedOnly=false){
  const table=$('table').filter((_,e)=>$(e).find('tr').first().text().includes('保持Pt'));
  if(table.length!==1)throw Error('会員一覧の表を特定できません。');
  const labels=table.find('tr').first().children('th,td').map((_,c)=>$(c).text().trim()).get();
+ const codeIndex=labels.indexOf('広告コード');
  const indexes=['ユーザID','登録日時','ログイン日時','最終送信'].map(label=>labels.indexOf(label));
  if(indexes.includes(-1))throw Error('会員一覧の列が一致しません。');
  const members=[],seen=new Set();
@@ -53,7 +54,8 @@ export function parseCohortMembers(html,from,to,verifiedOnly=false){
   seen.add(id);
   const registered=datePart(reg);
   if(!registered||registered<from||registered>to)throw Error('登録日が対象範囲外です。');
-  members.push({id,registered,login:datePart(login),send:datePart(send)});
+  const code=codeIndex<0?undefined:$(cells[codeIndex]).text().trim();
+  members.push({id,registered,login:datePart(login),send:datePart(send),...(code===undefined?{}:{code:/^[a-z0-9][a-z0-9_.-]{0,63}$/i.test(code)?code.toLowerCase():null})});
  }
  if(members.length!==count)throw Error('会員一覧の件数が一致しません。');
  return members;
@@ -151,6 +153,23 @@ function activityBucket(member,field,day){
  return [0,1,3,7,14,Infinity].findIndex(end=>age<=end);
 }
 
+function earlyLoginByCode(members,day){
+ const cutoff=addDays(day,-8);
+ const baseline=members.filter(member=>member.registered<=cutoff);
+ if(!baseline.every(member=>Object.hasOwn(member,'code')))return null;
+ const groups=new Map();
+ for(const member of baseline){
+  const row=groups.get(member.code)??[member.code,0,0,0,0];
+  row[1]++;
+  const bucket=activityBucket(member,'login',day);
+  if(bucket===0)row[2]++;
+  if(bucket===1)row[3]++;
+  if(bucket===7)row[4]++;
+  groups.set(member.code,row);
+ }
+ return [...groups.values()].sort((a,b)=>b[2]+b[3]-a[2]-a[3]||b[1]-a[1]||String(a[0]).localeCompare(String(b[0])));
+}
+
 export function activityDistribution(members,day,senders,payments,{from,to},verified=null){
  const eligible=members.filter(row=>row.registered>=from&&row.registered<=to);
  const tally=field=>{
@@ -159,6 +178,8 @@ export function activityDistribution(members,day,senders,payments,{from,to},veri
   return {recent:totals[6],unknown:totals[7],bins:totals.slice(0,6)};
  };
  const distribution={members:eligible.length,from,to,login:tally('login'),send:tally('send')};
+ const earlyLogin=earlyLoginByCode(eligible,day);
+ if(earlyLogin)distribution.earlyLogin=earlyLogin;
  const mail=senders&&eligible.every(member=>activityBucket(member,'send',day)===7||senders.has(member.id))?senders:null;
  if(mail){
   const unknownDate=eligible.filter(member=>activityBucket(member,'send',day)===7&&mail.has(member.id)).length;
