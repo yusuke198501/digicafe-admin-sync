@@ -11,14 +11,34 @@ export function pointHistoryDates(input,today){
   return Number.isFinite(tick)&&new Date(tick).toISOString().slice(0,10)===day?tick:NaN;
  };
  const start=parse(from),length=(parse(to)-start)/dayMs+1;
- if(!Number.isInteger(length)||length<1||length>31||to>=today)throw Error('消費Ptの再集計は前日までの1〜31日を指定してください。');
+ if(!Number.isInteger(length)||length<1||length>366||to>=today)throw Error('消費Ptの再集計は前日までの1〜366日を指定してください。');
  return Array.from({length},(_,i)=>new Date(start+i*dayMs).toISOString().slice(0,10));
 }
 
-export function pointReportUrl(base,date){
+export function pointReportUrl(base,date,end=date){
  const url=new URL('status/pt',base);
- url.search=new URLSearchParams({action_start:date,action_end:date,created_at_start:date,created_at_end:date,sum:'集計'});
+ url.search=new URLSearchParams({action_start:date,action_end:end,created_at_start:date,created_at_end:end,sum:'集計'});
  return url.href;
+}
+
+export async function collectDailyPoints(dates,fetchReport,parseReport){
+ const months=Object.values(Object.groupBy(dates,day=>day.slice(0,7)));
+ const records=await Promise.all(months.map(async days=>{
+  const from=days[0],to=days.at(-1);
+  const readDay=async day=>parseReport(await fetchReport(day),day);
+  if(days.length>2){
+   try{
+    const [html,first,last]=await Promise.all([fetchReport(from,to),readDay(from),readDay(to)]);
+    const rows=days.map(day=>parseReport(html,day));
+    if([first,last].every((row,i)=>row.every((value,column)=>value===rows[i?rows.length-1:0][column]))){
+     console.log(JSON.stringify({pointHistoryRangeVerified:{from,to,days:rows.length}}));
+     return rows;
+    }
+   }catch{}
+  }
+  return (await Promise.allSettled(days.map(readDay))).flatMap(result=>result.status==='fulfilled'?[result.value]:[]);
+ }));
+ return records.flat();
 }
 
 export async function saveDailyPoints(sheets,spreadsheetId,metadata,records){

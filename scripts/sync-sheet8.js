@@ -28,7 +28,7 @@ import { parseMalePointActivity } from './gross-sales-report.js';
 import { enablePointActivityColumns, enablePointBalanceColumns } from './point-activity-columns.mjs';
 import { parseMalePointBalance } from './male-point-balance.mjs';
 import {parseReceiveHours,parseReplyHours,prepareReceiveHours,recordReceiveHours} from './receive-hours.mjs';
-import {pointHistoryDates,pointReportUrl,saveDailyPoints} from './daily-point-spending.mjs';
+import {collectDailyPoints,pointHistoryDates,pointReportUrl,saveDailyPoints} from './daily-point-spending.mjs';
 import { hourlyVoluntaryLeaves, fetchVoluntaryLeaves } from './voluntary-leaves.js';
 
 const BASE = 'https://log.digicafe.jp/partner/';
@@ -384,10 +384,10 @@ async function main() {
   if(process.env.POINT_HISTORY_RANGE){
     const dates=pointHistoryDates(process.env.POINT_HISTORY_RANGE,actualTimestamp.slice(0,10));
     const pool=createPartnerReportPool({account:required('LOG_ACCOUNT'),password:required('LOG_PASSWORD'),deadline:start.getTime()+250000});
-    const results=await Promise.allSettled(dates.map(async day=>dailyPointReport(await pool.get(pointReportUrl(BASE,day)),day)));
-    const records=results.flatMap(result=>result.status==='fulfilled'?[result.value]:[]);
+    const records=await collectDailyPoints(dates,(from,to)=>pool.get(pointReportUrl(BASE,from,to)),dailyPointReport);
+    const savedDays=new Set(records.map(row=>row[0]));
     await saveDailyPoints(sheets,spreadsheetId,metadata.data.sheets,records);
-    console.log(JSON.stringify({dailyPointsSaved:records.length,from:dates[0],to:dates.at(-1),missing:dates.filter((_,i)=>results[i].status==='rejected')}));
+    console.log(JSON.stringify({dailyPointsSaved:records.length,from:dates[0],to:dates.at(-1),missing:dates.filter(day=>!savedDays.has(day))}));
     if(!records.length)throw Error('指定期間の日別消費Ptを取得できませんでした。');
     return;
   }
