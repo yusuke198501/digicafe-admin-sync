@@ -1,10 +1,11 @@
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { google } from 'googleapis';
-import { fetchPaymentPoints } from './payment-points.js';
+import { fetchPaymentSummary } from './payment-points.js';
 
 const sheetName = 'シート8';
 const sheetId = 1467610996;
+const paymentMixHeader = '入金明細集計';
 const jstNow = () => new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 19).replace('T', ' ');
 
 export function assertPaymentHost(name) {
@@ -26,26 +27,41 @@ export async function main() {
   assertPaymentHost(process.env.COMPUTERNAME);
   const now = jstNow();
   if (process.env.PAYMENT_PROBE_ONLY === 'true') {
-    const points = await fetchPaymentPoints(now, process.env.ADMIN_DIGICAFE_USERNAME, process.env.ADMIN_DIGICAFE_PASSWORD);
-    console.log(JSON.stringify({ paymentProbe: { host: 'UF-0049', timestamp: now, points } }));
+    const {points,mix} = await fetchPaymentSummary(now, process.env.ADMIN_DIGICAFE_USERNAME, process.env.ADMIN_DIGICAFE_PASSWORD);
+    console.log(JSON.stringify({ paymentProbe: { host: 'UF-0049', timestamp: now, points, hasPaymentMix: mix!==null } }));
     return;
   }
   const spreadsheetId = process.env.SPREADSHEET_ID;
   const sheets = google.sheets({ version: 'v4', auth: new google.auth.GoogleAuth({
     credentials: JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON), scopes: ['https://www.googleapis.com/auth/spreadsheets'],
   }) });
-  const metadata = (await sheets.spreadsheets.get({ spreadsheetId, fields: 'sheets.properties(sheetId,title)' })).data;
-  if (!metadata.sheets.some(s => s.properties.sheetId === sheetId && s.properties.title === sheetName)) throw new Error('シート8の更新先が一致しません。');
+  const metadata = (await sheets.spreadsheets.get({ spreadsheetId, fields: 'sheets.properties(sheetId,title,gridProperties(columnCount))' })).data;
+  const sheet=metadata.sheets.find(s => s.properties.sheetId === sheetId && s.properties.title === sheetName)?.properties;
+  if (!sheet) throw new Error('シート8の更新先が一致しません。');
   const rows = (await sheets.spreadsheets.values.get({ spreadsheetId, range: `'${sheetName}'!A2:A`, valueRenderOption: 'UNFORMATTED_VALUE' })).data.values || [];
   const target = paymentTarget(rows, process.env.PAYMENT_TIMESTAMP, now.slice(0, 10));
-  const points = await fetchPaymentPoints(target.timestamp, process.env.ADMIN_DIGICAFE_USERNAME, process.env.ADMIN_DIGICAFE_PASSWORD);
-  const write = paymentWrite(target, points);
+  const {points,mix} = await fetchPaymentSummary(target.timestamp, process.env.ADMIN_DIGICAFE_USERNAME, process.env.ADMIN_DIGICAFE_PASSWORD);
+  const writes = [];
+  if(mix){
+    const columns=sheet.gridProperties.columnCount;
+    if(columns<90)await sheets.spreadsheets.batchUpdate({spreadsheetId,requestBody:{requests:[
+      {appendDimension:{sheetId,dimension:'COLUMNS',length:90-columns}},
+    ]}});
+    const headerRange=`'${sheetName}'!CL1`;
+    const header=(await sheets.spreadsheets.values.get({spreadsheetId,range:headerRange})).data.values?.[0]?.[0];
+    if(header&&header!==paymentMixHeader)throw new Error('入金明細集計の列見出しが一致しません。');
+    if(!header)writes.push({range:headerRange,values:[[paymentMixHeader]]});
+    writes.push({range:`'${sheetName}'!CL${target.row}`,values:[[JSON.stringify(mix)]]});
+  }
   const current = (await sheets.spreadsheets.values.get({ spreadsheetId, range: `'${sheetName}'!A${target.row}:W${target.row}`, valueRenderOption: 'UNFORMATTED_VALUE' })).data.values?.[0];
   if (current?.[0] !== target.timestamp) throw new Error('取得中に対象行が移動しました。書き込みません。');
-  paymentWrite({ ...target, previous: current[22] }, points);
-  await sheets.spreadsheets.values.update({ spreadsheetId, range: write.range, valueInputOption: 'RAW', requestBody: { values: write.values } });
-  const verified = (await sheets.spreadsheets.values.get({ spreadsheetId, range: write.range, valueRenderOption: 'UNFORMATTED_VALUE' })).data.values;
-  if (verified?.[0]?.[0] !== points) throw new Error('入金ポイントの更新後照合に失敗しました。');
+  const write=paymentWrite({ ...target, previous: current[22] }, points);
+  writes.unshift(write);
+  const verified=(await sheets.spreadsheets.values.batchUpdate({spreadsheetId,requestBody:{
+    data:writes,valueInputOption:'RAW',includeValuesInResponse:true,responseValueRenderOption:'UNFORMATTED_VALUE',
+  }})).data.responses;
+  if(!writes.every(({values},i)=>verified?.[i]?.updatedData?.values?.[0]?.[0]===values[0][0]))
+    throw new Error('入金集計の更新後照合に失敗しました。');
   console.log(JSON.stringify({ paymentUpdated: { host: 'UF-0049', timestamp: target.timestamp, range: write.range, points } }));
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `UF-0049: ${target.timestamp} / ${write.range} / ${points} Pt\n`);
 }
