@@ -94,7 +94,7 @@ jobs:
           if ($env:USER_ANALYSIS_ONLY -ne 'true' -and ($jst.Hour -ne 23 -or $jst.Minute -lt 50)) { exit 0 }
           node --test scripts/user-retention.test.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/user-retention.mjs
+          node scripts/verify-point-activity-finals.mjs
       - run: node scripts/sync-sheet8.js
         id: snapshot
         if: ${{ !inputs.user_analysis_only && !inputs.fetch_diagnostics && !inputs.payment_probe && !inputs.box_unread_probe && inputs.today_registration_probe_date == '' }}
