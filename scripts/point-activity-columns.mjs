@@ -1,5 +1,34 @@
+import {pointSpendingLabels} from './gross-sales-report.js';
+
 export const POINT_ACTIVITY_HEADERS = ['男性ログイン付与Pt', '男性消費Pt'];
 const POINT_BALANCE_HEADERS = ['当日ログイン男性保有Pt','当日ログイン男性のPt保有人数'];
+const paidSpendingHeaders=pointSpendingLabels.map(label=>'有料男性'+(label==='日記コメ'?'日記コメント':label)+'消費Pt');
+const sheet="'シート8'!";
+
+export async function storePaidSpending(sheets,spreadsheetId,width,rowNumber,timestamp,points){
+  const values=sheets.spreadsheets.values;
+  if(width===90){
+    const header=await values.get({spreadsheetId,range:sheet+'CL1'});
+    if(header.data.values?.[0]?.[0]!=='入金明細集計')throw Error('シート8のCL列を確認できません。');
+    const sheetId=1467610996;
+    await sheets.spreadsheets.batchUpdate({spreadsheetId,requestBody:{requests:[
+      {appendDimension:{sheetId,dimension:'COLUMNS',length:paidSpendingHeaders.length}},
+      {updateCells:{start:{sheetId,rowIndex:0,columnIndex:90},rows:[{values:paidSpendingHeaders.map(stringValue=>({userEnteredValue:{stringValue}}))}],fields:'userEnteredValue'}},
+    ]}});
+  }else{
+    if(width<95)throw Error('シート8の利用項目別Ptの列幅を確認できません。');
+    const header=await values.get({spreadsheetId,range:sheet+'CM1:CQ1'});
+    if(paidSpendingHeaders.some((label,i)=>header.data.values?.[0]?.[i]!==label))
+      throw Error('シート8の利用項目別Ptの列名が一致しません。');
+  }
+  const stamp=await values.get({spreadsheetId,range:sheet+`A${rowNumber}`,valueRenderOption:'UNFORMATTED_VALUE'});
+  if(stamp.data.values?.[0]?.[0]!==timestamp)throw Error('利用項目別Ptの対象行が移動しました。');
+  const range=sheet+`CM${rowNumber}:CQ${rowNumber}`;
+  await values.update({spreadsheetId,range,valueInputOption:'RAW',requestBody:{values:[points]}});
+  const saved=await values.get({spreadsheetId,range,valueRenderOption:'UNFORMATTED_VALUE'});
+  if(points.some((point,i)=>point!==saved.data.values?.[0]?.[i]))throw Error('利用項目別Ptの書き込み後の照合に失敗しました。');
+  return range;
+}
 
 export async function enablePointBalanceColumns(sheets,spreadsheetId,width) {
   if(width>=89){

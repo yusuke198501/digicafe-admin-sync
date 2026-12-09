@@ -26,32 +26,49 @@ function tableRows($, table) {
     }));
 }
 
-const spendingLabels = ['メール送信', '旧チャット', '新チャット', '日記編集', '日記コメ'];
+export const pointSpendingLabels = ['メール送信', '旧チャット', '新チャット', '日記編集', '日記コメ'];
 
-export function parseMalePointActivity(html, isoDate) {
+function* datedPointReports(html, isoDate) {
   const $ = cheerio.load(html);
-  const matches = [];
   for (const table of $('table').toArray()) {
     const rows = tableRows($, table);
     for (let i = 1; i < rows.length; i++) {
       const groups = rows[i - 1];
       const header = rows[i];
       const dateIndex = header.findIndex(label => ['日時', '日付', '年月日'].includes(label));
-      if (dateIndex < 0 || !groups.includes('有料男性') || !groups.includes('無料男性')) continue;
+      if (dateIndex < 0 || !groups.includes('有料男性')) continue;
       const dataRows = rows.slice(i + 1).filter(row => dateKey(row[dateIndex]) === dateKey(isoDate));
       if (dataRows.length !== 1) continue;
-      const read = label => ['有料男性', '無料男性'].flatMap(group => {
+      yield (label,group) => {
         const indexes = header.flatMap((name, index) => name === label && groups[index] === group ? [index] : []);
-        return indexes.length === 1 ? [numberValue(dataRows[0][indexes[0]])] : [null];
-      });
-      const login = read('ログイン');
-      const spending = spendingLabels.flatMap(read);
-      if (login.every(n => Number.isSafeInteger(n) && n >= 0) && spending.every(n => Number.isSafeInteger(n) && n <= 0)) {
-        matches.push([login.reduce((sum, n) => sum + n, 0), spending.reduce((sum, n) => sum - n, 0)]);
-      }
+        return indexes.length === 1 ? numberValue(dataRows[0][indexes[0]]) : null;
+      };
     }
   }
+}
+
+const isSpending=n=>Number.isSafeInteger(n)&&n<=0;
+
+export function parseMalePointActivity(html, isoDate) {
+  const matches = [];
+  for(const read of datedPointReports(html,isoDate)){
+    const readBoth=label=>['有料男性','無料男性'].map(group=>read(label,group));
+    const login=readBoth('ログイン');
+    const spending=pointSpendingLabels.flatMap(readBoth);
+    if(login.every(n=>Number.isSafeInteger(n)&&n>=0)&&spending.every(isSpending))
+      matches.push([login.reduce((sum,n)=>sum+n,0),spending.reduce((sum,n)=>sum-n,0)]);
+  }
   if (matches.length !== 1) throw new Error('男性のログイン付与Ptと消費Ptの列を確認できません。');
+  return matches[0];
+}
+
+export function parsePaidMalePointSpending(html,isoDate){
+  const matches=[];
+  for(const read of datedPointReports(html,isoDate)){
+    const spending=pointSpendingLabels.map(label=>read(label,'有料男性'));
+    if(spending.every(isSpending))matches.push(spending.map(Math.abs));
+  }
+  if(matches.length!==1)throw Error('有料男性の利用項目別Ptを確認できません。');
   return matches[0];
 }
 
