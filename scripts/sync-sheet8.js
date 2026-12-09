@@ -22,10 +22,9 @@ import { pathToFileURL } from 'node:url';
 import { fetchClickSummary } from './cats-clicks.js';
 import {acquisitionRegistrationUrl,codeSnapshotCell,collectCodeBilling,enableAcquisitionCodeColumn,enableMonthAgeColumns,parseAcquisitionRegistrations} from './acquisition-code-snapshot.mjs';
 import {parseKaidanMetrics,parseKaidanMonth} from './kaidan-report.js';
-import { parsePaidMaleAllUsagePt } from './gross-sales-report.js';
+import { parseMalePointActivity,parsePaidMaleAllUsagePt,parsePaidMalePointSpending } from './gross-sales-report.js';
 import { fetchPaymentPoints } from './payment-points.js';
-import { parseMalePointActivity } from './gross-sales-report.js';
-import { enablePointActivityColumns, enablePointBalanceColumns } from './point-activity-columns.mjs';
+import { enablePointActivityColumns, enablePointBalanceColumns, storePaidSpending } from './point-activity-columns.mjs';
 import { parseMalePointBalance } from './male-point-balance.mjs';
 import {parseReceiveHours,parseReplyHours,prepareReceiveHours,recordReceiveHours} from './receive-hours.mjs';
 import {collectDailyPoints,pointHistoryDates,pointReportUrl,saveDailyPoints} from './daily-point-spending.mjs';
@@ -662,6 +661,15 @@ async function main() {
   while (verified.length < row.length && row.slice(verified.length).every(v => v === '')) verified.push('');
   if (JSON.stringify(verified) !== JSON.stringify(row)) throw new Error('追記後の照合に失敗しました。');
   console.log(JSON.stringify({range,timestamp:row[0],fieldCount:row.length,boxFieldsAvailable:row.slice(33).map(v=>v!=='')}));
+  if(gridWidth>=90){
+    try{
+      const rowNumber=Number(range.match(/!A(\d+):/)?.[1]);
+      if(!Number.isSafeInteger(rowNumber)||rowNumber<2)throw Error('シート8の記録行を確認できません。');
+      const spending=parsePaidMalePointSpending(await ptHtml,date);
+      const savedRange=await storePaidSpending(sheets,spreadsheetId,gridWidth,rowNumber,timestamp,spending);
+      console.log(JSON.stringify({paidSpendingSaved:{timestamp,range:savedRange}}));
+    }catch(error){console.warn(`WARNING: 有料男性の利用項目別Ptを保存できませんでした。${error.message}`);}
+  }
   if(finalSnapshot){
     try{await saveDailyPoints(sheets,spreadsheetId,metadata.data.sheets,[dailyPointReport(await ptHtml,date)]);}
     catch{console.warn('WARNING: 日別消費Ptと入金額を保存できませんでした。');}
