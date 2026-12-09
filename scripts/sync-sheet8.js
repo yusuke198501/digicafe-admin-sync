@@ -28,6 +28,7 @@ import { parseMalePointActivity } from './gross-sales-report.js';
 import { enablePointActivityColumns, enablePointBalanceColumns } from './point-activity-columns.mjs';
 import { parseMalePointBalance } from './male-point-balance.mjs';
 import {parseReceiveHours,parseReplyHours,prepareReceiveHours,recordReceiveHours} from './receive-hours.mjs';
+import {pointHistoryDates,pointReportUrl,saveDailyPoints} from './daily-point-spending.mjs';
 import { hourlyVoluntaryLeaves, fetchVoluntaryLeaves } from './voluntary-leaves.js';
 
 const BASE = 'https://log.digicafe.jp/partner/';
@@ -110,6 +111,12 @@ export function parsePayers(html, date) {
     return indexes.map(a => number(data[0][a[0]]));
   }
   throw new Error('対象日の有料男性入金データがありません。');
+}
+
+function dailyPointReport(html,date){
+  const [,spending]=parseMalePointActivity(html,date);
+  const [,sales]=parsePayers(html,date);
+  return [date,spending,sales];
 }
 export function parseMembers(html) {
   const $ = cheerio.load(html);
@@ -374,6 +381,16 @@ async function main() {
   // A:Y positions are fixed by agreement; display labels may be renamed.
   const metadata = await sheets.spreadsheets.get({spreadsheetId,fields:'sheets(properties(sheetId,title,gridProperties(columnCount)))'});
   validateSnapshotDestination(metadata.data.sheets);
+  if(process.env.POINT_HISTORY_RANGE){
+    const dates=pointHistoryDates(process.env.POINT_HISTORY_RANGE,actualTimestamp.slice(0,10));
+    const pool=createPartnerReportPool({account:required('LOG_ACCOUNT'),password:required('LOG_PASSWORD'),deadline:start.getTime()+250000});
+    const results=await Promise.allSettled(dates.map(async day=>dailyPointReport(await pool.get(pointReportUrl(BASE,day)),day)));
+    const records=results.flatMap(result=>result.status==='fulfilled'?[result.value]:[]);
+    await saveDailyPoints(sheets,spreadsheetId,metadata.data.sheets,records);
+    console.log(JSON.stringify({dailyPointsSaved:records.length,from:dates[0],to:dates.at(-1),missing:dates.filter((_,i)=>results[i].status==='rejected')}));
+    if(!records.length)throw Error('指定期間の日別消費Ptを取得できませんでした。');
+    return;
+  }
   const mailUrl = new URL('mailnum_uf', BASE);
   mailUrl.search = new URLSearchParams({sex:'1',sort:'times',mail_start:date,mail_end:date,created_at_start:date,created_at_end:date,folder_rcv_source:'point',account_scope:'all',sum:'集計'});
   if(process.env.RECEIVE_HISTORY_DAYS){
@@ -532,9 +549,7 @@ async function main() {
     url.search = memberQuery(html,date,type);
     return [parseMembers(await partnerGet(url.href))];
   }
-  const ptUrl = new URL('status/pt',BASE);
-  ptUrl.search = new URLSearchParams({action_start:date,action_end:date,created_at_start:date,created_at_end:date,sum:'集計'});
-  const ptHtml = partnerGet(ptUrl.href).catch(()=>null);
+  const ptHtml = partnerGet(pointReportUrl(BASE,date)).catch(()=>null);
   const publicGet=(url,label,timeout=90000)=>networkRetry(label,async()=>{const remaining=start.getTime()+225000-Date.now();if(remaining<=0)throw new Error('Collection deadline');return axios.get(url,{timeout:Math.min(timeout,remaining),maxRedirects:0,headers:{'User-Agent':'Mozilla/5.0'}});},{attempts:2});
   const billingOrBlank=(enabled,scope,range)=>enabled?publicGet(cohortSalesUrl(date,scope),'registration cohort billing',12_000)
     .then(response=>parseCohortSales(response.data,date,scope)).catch(error=>{
@@ -645,6 +660,10 @@ async function main() {
   while (verified.length < row.length && row.slice(verified.length).every(v => v === '')) verified.push('');
   if (JSON.stringify(verified) !== JSON.stringify(row)) throw new Error('追記後の照合に失敗しました。');
   console.log(JSON.stringify({range,timestamp:row[0],fieldCount:row.length,boxFieldsAvailable:row.slice(33).map(v=>v!=='')}));
+  if(finalSnapshot){
+    try{await saveDailyPoints(sheets,spreadsheetId,metadata.data.sheets,[dailyPointReport(await ptHtml,date)]);}
+    catch{console.warn('WARNING: 日別消費Ptと入金額を保存できませんでした。');}
+  }
   try{
     const throughHour=finalSnapshot?24:Number(timestamp.slice(11,13));
     if(throughHour){
