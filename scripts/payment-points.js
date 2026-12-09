@@ -34,6 +34,7 @@ export function parsePaymentPage(html,date,page=1) {
   if(!pager||Number(pager[2])!==page)throw new Error('Payment pagination mismatch');
   const total=Number(pager[1].replaceAll(',','')),pages=Number(pager[3]);
   if(pages<page||pages>60||total>1200)throw new Error('Payment pagination limit');
+  const confirmedAmountColumn=compact(table.find('th.sf_admin_list_th_pay').text())==='金額';
   const entries=table.find('tbody tr.sf_admin_row').toArray().map(row=>{
     const r=$(row),link=r.find('td.sf_admin_list_td_paydate a'),id=link.attr('href')?.match(/^\/dadmin\.php\/payment\/(\d+)\/edit$/)?.[1];
     const dt=compact(link.text()).match(/^(\d{4})年(\d{1,2})月(\d{1,2})日(\d{1,2}):(\d{2})$/);
@@ -41,23 +42,46 @@ export function parsePaymentPage(html,date,page=1) {
     if(!id||!dt||!/^\d+$/.test(text)||!Number.isSafeInteger(Number(text)))throw new Error('Invalid payment row');
     const stamp=`${dt[1]}-${dt[2].padStart(2,'0')}-${dt[3].padStart(2,'0')} ${dt[4].padStart(2,'0')}:${dt[5]}:00`;
     if(stamp.slice(0,10)!==date)throw new Error('Payment row outside date');
-    return {id,stamp,points:Number(text)};
+    const amountText=compact(r.find('td.sf_admin_list_td_pay').text()).normalize('NFKC').replace(/[,¥円]/g,'');
+    const amount=confirmedAmountColumn&&/^\d+$/.test(amountText)&&Number.isSafeInteger(Number(amountText))?Number(amountText):null;
+    return {id,stamp,points:Number(text),amount};
   });
   if(!entries.length||entries.length>20)throw new Error('Payment rows incomplete');
   return {total,page,pages,entries};
 }
-export async function sumPaymentPages(getPage,date,timestamp) {
-  let expected, pages, count=0,sum=0;const seen=new Set();
+export async function summarizePaymentPages(getPage,date,timestamp) {
+  let expected, pages, count=0,points=0,complete=true,payments=0,amount=0,largeCount=0,largeAmount=0;
+  const seen=new Set();
   for(let page=1;page<=(pages??1);page++) {
     const parsed=parsePaymentPage(await getPage(page),date,page);
     if(page===1){expected=parsed.total;pages=parsed.pages;}
     if(parsed.total!==expected||parsed.pages!==pages)throw new Error('Payments changed during pagination');
-    for(const e of parsed.entries){if(seen.has(e.id))throw new Error('Duplicate payment across pages');seen.add(e.id);count++;if(e.stamp.slice(0,16)<=timestamp.slice(0,16))sum+=e.points;}
+    for(const e of parsed.entries){
+      if(seen.has(e.id))throw new Error('Duplicate payment across pages');
+      seen.add(e.id);
+      count++;
+      if(e.stamp.slice(0,16)>timestamp.slice(0,16))continue;
+      points+=e.points;
+      if(e.amount===null){complete=false;continue;}
+      payments++;
+      amount+=e.amount;
+      if(e.amount>=10000){
+        largeCount++;
+        largeAmount+=e.amount;
+      }
+    }
   }
-  if(count!==expected||!Number.isSafeInteger(sum))throw new Error('Payment count mismatch');
-  return sum;
+  if(count!==expected||!Number.isSafeInteger(points))throw new Error('Payment count mismatch');
+  const mix=complete&&Number.isSafeInteger(amount)?[payments,amount,largeCount,largeAmount]:null;
+  return {points,mix};
+}
+export async function sumPaymentPages(getPage,date,timestamp) {
+  return (await summarizePaymentPages(getPage,date,timestamp)).points;
 }
 export async function fetchPaymentPoints(timestamp,username,password) {
+  return (await fetchPaymentSummary(timestamp,username,password)).points;
+}
+export async function fetchPaymentSummary(timestamp,username,password) {
   if(!username||!password)throw new Error('Payment credentials missing');
   let stage='login-form';
   try {
@@ -69,7 +93,7 @@ export async function fetchPaymentPoints(timestamp,username,password) {
   stage='login-submit';
   await client.post(new URL('login',BASE).href,new URLSearchParams({'signin[username]':username,'signin[password]':password,'signin[remember]':'on','signin[_csrf_token]':csrf}),{maxRedirects:0,validateStatus:s=>[200,301,302,303].includes(s)});
   stage='pagination';
-  return await sumPaymentPages(async page=>{stage=`page-${page}`;if(Date.now()-start>75000)throw new Error('Payment collection timeout');return (await client.get(paymentUrl(timestamp.slice(0,10),page))).data;},timestamp.slice(0,10),timestamp);
+  return await summarizePaymentPages(async page=>{stage=`page-${page}`;if(Date.now()-start>75000)throw new Error('Payment collection timeout');return (await client.get(paymentUrl(timestamp.slice(0,10),page))).data;},timestamp.slice(0,10),timestamp);
   } catch(e) {
     const own=/^(Payment (?:authentication failed|date filter mismatch|table missing|pagination mismatch|pagination limit|rows incomplete|count mismatch|login form missing|collection timeout)|Invalid payment row|Payment row outside date|Unexpected payment filter|Payments changed during pagination|Duplicate payment across pages)$/.test(e.message);
     throw new Error(`Payment ${stage}: ${own?e.message:(e.response?.status?`HTTP ${Number(e.response.status)}`:'network request failed')}`);

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { paymentUrl,parsePaymentPage,sumPaymentPages } from './payment-points.js';
+import { paymentUrl,parsePaymentPage,sumPaymentPages,summarizePaymentPages } from './payment-points.js';
 const date='2026-10-21';
 function fixture(page=1,total=2,pages=1,items=[{id:1,points:100,time:'9:00'},{id:2,points:200,time:'9:30'}]) {
  const q=new URL(paymentUrl(date,page)).searchParams;
@@ -31,4 +31,13 @@ test('explicit no-data page is zero, never an authentication or missing-table er
  const html=fixture().replace(/<table>[\s\S]*<\/table>/,'<p>データがありません</p>');
  assert.equal(await sumPaymentPages(async()=>html,date,date+' 00:05:00'),0);
  assert.throws(()=>parsePaymentPage('<html>sign in</html>',date));
+});
+
+test('summarizes qualifying transactions including exactly 10000 yen at the snapshot minute',async()=>{
+ const html=fixture().replace('<thead><tr>','<thead><tr><th class="sf_admin_list_th_pay">金額</th>')
+  .replace('>999999<','>3,600<').replace('>999999<','>10,000円<');
+ assert.deepEqual(await summarizePaymentPages(async()=>html,date,date+' 09:30:00'),{points:300,mix:[2,13600,1,10000]});
+ assert.deepEqual(await summarizePaymentPages(async()=>html,date,date+' 09:29:59'),{points:100,mix:[1,3600,0,0]});
+ assert.deepEqual(await summarizePaymentPages(async()=>html.replace('10,000円','—'),date,date+' 09:30:00'),{points:300,mix:null});
+ assert.deepEqual(await summarizePaymentPages(async()=>html.replace('>金額<','>未確認<'),date,date+' 09:30:00'),{points:300,mix:null});
 });
