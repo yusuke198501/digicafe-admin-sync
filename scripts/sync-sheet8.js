@@ -27,6 +27,7 @@ import { fetchPaymentPoints } from './payment-points.js';
 import { parseMalePointActivity } from './gross-sales-report.js';
 import { enablePointActivityColumns, enablePointBalanceColumns } from './point-activity-columns.mjs';
 import { parseMalePointBalance } from './male-point-balance.mjs';
+import {parseReceiveHours,prepareReceiveHours,recordReceiveHours} from './receive-hours.mjs';
 import { hourlyVoluntaryLeaves, fetchVoluntaryLeaves } from './voluntary-leaves.js';
 
 const BASE = 'https://log.digicafe.jp/partner/';
@@ -375,6 +376,29 @@ async function main() {
   validateSnapshotDestination(metadata.data.sheets);
   const mailUrl = new URL('mailnum_uf', BASE);
   mailUrl.search = new URLSearchParams({sex:'1',sort:'times',mail_start:date,mail_end:date,created_at_start:date,created_at_end:date,folder_rcv_source:'point',account_scope:'all',sum:'集計'});
+  if(process.env.RECEIVE_HISTORY_DAYS){
+    const days=Number(process.env.RECEIVE_HISTORY_DAYS);
+    if(!Number.isInteger(days)||days<1||days>14)throw Error('受信の再集計日数は1〜14日です。');
+    const pool=createPartnerReportPool({account:required('LOG_ACCOUNT'),password:required('LOG_PASSWORD'),deadline:start.getTime()+210000});
+    const destination=await prepareReceiveHours(sheets,spreadsheetId,metadata.data.sheets);
+    const today=actualTimestamp.slice(0,10);
+    let saved=0;
+    for(let offset=days;offset>=0;offset--){
+      const day=new Date(Date.parse(today+'T00:00:00Z')-offset*86400000).toISOString().slice(0,10);
+      const throughHour=offset===0?Number(actualTimestamp.slice(11,13)):24;
+      if(!throughHour)continue;
+      const request=new URL(mailUrl);
+      for(const field of ['mail_start','mail_end','created_at_start','created_at_end'])request.searchParams.set(field,day);
+      try{
+        const hours=parseReceiveHours(await pool.get(request.href),day,throughHour);
+        await recordReceiveHours(sheets,spreadsheetId,destination,day,offset===0?actualTimestamp:day+' 23:59:59',hours);
+        saved++;
+      }catch(error){console.warn(`WARNING: ${day}の受信集計を記録できませんでした。${error.message}`);}
+    }
+    console.log(JSON.stringify({receiveHoursSaved:saved}));
+    if(saved<days)throw Error('時間帯別受信に未取得日があります。');
+    return;
+  }
   if(process.env.ACCOUNT_ACTIVITY_ONLY==='true'){
     const pool=createPartnerReportPool({account:required('LOG_ACCOUNT'),password:required('LOG_PASSWORD'),deadline:start.getTime()+120000});
     const accounts=parseAccountHourlySends(await pool.get(mailUrl.href),Number(timestamp.slice(11,13)));
@@ -599,6 +623,14 @@ async function main() {
   while (verified.length < row.length && row.slice(verified.length).every(v => v === '')) verified.push('');
   if (JSON.stringify(verified) !== JSON.stringify(row)) throw new Error('追記後の照合に失敗しました。');
   console.log(JSON.stringify({range,timestamp:row[0],fieldCount:row.length,boxFieldsAvailable:row.slice(33).map(v=>v!=='')}));
+  try{
+    const throughHour=finalSnapshot?24:Number(timestamp.slice(11,13));
+    if(throughHour){
+      const hours=parseReceiveHours(await mailHtml,date,throughHour);
+      const destination=await prepareReceiveHours(sheets,spreadsheetId,metadata.data.sheets);
+      await recordReceiveHours(sheets,spreadsheetId,destination,date,timestamp,hours);
+    }
+  }catch(error){console.warn(`WARNING: 時間帯別受信は未取得です。${error.message}`);}
   try{
     const accounts=parseAccountHourlySends(await mailHtml,Number(timestamp.slice(11,13)));
     await recordAccountHourlySends(sheets,spreadsheetId,timestamp,accounts);
