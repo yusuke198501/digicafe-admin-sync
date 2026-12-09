@@ -25,7 +25,8 @@ import {parseKaidanMetrics,parseKaidanMonth} from './kaidan-report.js';
 import { parsePaidMaleAllUsagePt } from './gross-sales-report.js';
 import { fetchPaymentPoints } from './payment-points.js';
 import { parseMalePointActivity } from './gross-sales-report.js';
-import { enablePointActivityColumns } from './point-activity-columns.mjs';
+import { enablePointActivityColumns, enablePointBalanceColumns } from './point-activity-columns.mjs';
+import { parseMalePointBalance } from './male-point-balance.mjs';
 import { hourlyVoluntaryLeaves, fetchVoluntaryLeaves } from './voluntary-leaves.js';
 
 const BASE = 'https://log.digicafe.jp/partner/';
@@ -433,6 +434,17 @@ async function main() {
   });
   const pool=createPartnerReportPool({account:required('LOG_ACCOUNT'),password:required('LOG_PASSWORD'),deadline:start.getTime()+225000});
   const partnerGet=url=>pool.get(url);
+  const pointBalancePromise=finalSnapshot?Promise.resolve(['','']):partnerGet(new URL('list',BASE).href).then(async form=>{
+    const query=memberQuery(form,date,'login');
+    query.set('is_paying','0');
+    query.set('pt_start','1');
+    const url=new URL('list',BASE);
+    url.search=query;
+    return parseMalePointBalance(await partnerGet(url.href),date);
+  }).catch(()=>{
+    console.warn('WARNING: 当日ログイン男性の保有Ptは未取得です。');
+    return ['',''];
+  });
   // The finalized previous-day run executes after midnight. Keep age totals
   // for the actual observation date rather than attaching newer cohort status to it.
   const monthAgePromise=monthAgeEnabled&&!finalSnapshot?partnerGet(registrationUrl(date,date.slice(0,7)+'-01'))
@@ -540,8 +552,8 @@ async function main() {
       console.warn('WARNING: 集客コード別の登録数・年確数を取得できません。 '+safeFetchFailure(error));
       return {};
     }):Promise.resolve({});
-  const [boxUnread,agedUnread,todayBilling,monthBilling,codeBilling,monthAge,codeRegistrations] = await Promise.all([
-    unreadPromise,agedUnreadPromise,todayBillingPromise,monthBillingPromise,codeBillingPromise,monthAgePromise,codeRegistrationsPromise,
+  const [boxUnread,agedUnread,todayBilling,monthBilling,codeBilling,monthAge,codeRegistrations,pointBalance] = await Promise.all([
+    unreadPromise,agedUnreadPromise,todayBillingPromise,monthBillingPromise,codeBillingPromise,monthAgePromise,codeRegistrationsPromise,pointBalancePromise,
   ]);
   if (!collectionWindowValid(start,new Date())) throw new Error('取得が4分以上経過、または日付が変わりました。追記しません。');
   const row = carryForwardZeros(buildSnapshotRow({timestamp,sent,received,senders,logins,payers,amount,broadcastSent,broadcastReceived,maleReceived,maleReceivers,clicks,registrations,currentDau,currentReceived,currentCohortPayers,currentCohortAmount,priorDau,priorReceived,priorCohortPayers,priorCohortAmount,allUsagePt,paymentPoints,voluntaryLeaves,ageVerifications}),previous);
@@ -572,7 +584,13 @@ async function main() {
     try { row.push(...parseMalePointActivity(await ptHtml,date)); }
     catch { console.warn('WARNING: 男性ログイン付与Ptと消費Ptは未取得です。'); row.push('',''); }
   }
-  const endColumn=pointActivityEnabled?'CI':monthAgeEnabled?'CG':codeSnapshotEnabled?'CE':monthBillingEnabled?'CD':todayBillingEnabled?'CB':'BZ';
+  // Balance is a current stock. The next-day final run cannot restore the previous 23:59 balance.
+  const pointBalanceEnabled=pointActivityEnabled&&!finalSnapshot&&await enablePointBalanceColumns(sheets,spreadsheetId,Math.max(87,gridWidth)).catch(()=>{
+    console.warn('WARNING: 男性保有Ptの書き込み列を確認できません。');
+    return false;
+  });
+  if(pointBalanceEnabled)row.push(...pointBalance);
+  const endColumn=pointBalanceEnabled?'CK':pointActivityEnabled?'CI':monthAgeEnabled?'CG':codeSnapshotEnabled?'CE':monthBillingEnabled?'CD':todayBillingEnabled?'CB':'BZ';
   const result = finalSnapshot ? await saveFinalSnapshot(sheets,spreadsheetId,timestamps,row) : await sheets.spreadsheets.values.append({spreadsheetId,range:`${SHEET}!A:${endColumn}`,valueInputOption:'RAW',insertDataOption:'INSERT_ROWS',requestBody:{values:[row]}});
   const range = result.data.updates?.updatedRange;
   if (!range) throw new Error('追記結果の範囲がありません。');
