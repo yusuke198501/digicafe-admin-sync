@@ -170,7 +170,23 @@ function earlyLoginByCode(members,day){
  return [...groups.values()].sort((a,b)=>b[2]+b[3]-a[2]-a[3]||b[1]-a[1]||String(a[0]).localeCompare(String(b[0])));
 }
 
-export function activityDistribution(members,day,senders,payments,{from,to},verified=null){
+function acquisitionFunnel(members,verified,senders){
+ if(!members.every(member=>Object.hasOwn(member,'code')))return null;
+ const groups=new Map();
+ for(const member of members){
+  const row=groups.get(member.code)??[member.code,0,verified?0:null,senders?0:null,verified&&senders?0:null];
+  const confirmed=verified?.has(member.id);
+  const sent=senders?.has(member.id);
+  row[1]++;
+  if(confirmed)row[2]++;
+  if(sent)row[3]++;
+  if(confirmed&&sent)row[4]++;
+  groups.set(member.code,row);
+ }
+ return [...groups.values()].sort((a,b)=>b[1]-a[1]||String(a[0]).localeCompare(String(b[0])));
+}
+
+export function activityDistribution(members,day,senders,payments,{from,to},verified=null,{includeAcquisitionFunnel=false}={}){
  const eligible=members.filter(row=>row.registered>=from&&row.registered<=to);
  const tally=field=>{
   const totals=Array(8).fill(0);
@@ -181,6 +197,10 @@ export function activityDistribution(members,day,senders,payments,{from,to},veri
  const earlyLogin=earlyLoginByCode(eligible,day);
  if(earlyLogin)distribution.earlyLogin=earlyLogin;
  const mail=senders&&eligible.every(member=>activityBucket(member,'send',day)===7||senders.has(member.id))?senders:null;
+ if(includeAcquisitionFunnel){
+  const funnel=acquisitionFunnel(eligible,verified,mail);
+  if(funnel)distribution.acquisitionFunnel=funnel;
+ }
  if(mail){
   const unknownDate=eligible.filter(member=>activityBucket(member,'send',day)===7&&mail.has(member.id)).length;
   distribution.sendHistory={unknownDate,never:distribution.send.unknown-unknownDate};
@@ -311,18 +331,18 @@ async function main(){
  if(observedAt.slice(0,10)!==day)throw Error('取得中に日付が変わりました。');
  const recent=[parts[0]];
  const metrics=[cohortMeasure(recent[0].members,day,1,totals[0]),cohortMeasure(recent[0].members,day,7,totals[1])];
- const summarize=(selected,range)=>{
+ const summarize=(selected,range,options)=>{
   const members=selected.flatMap(part=>part.members);
   if(new Set(members.map(member=>member.id)).size!==members.length)
    throw new ActivityReportError('登録期間を分けた会員一覧に重複があります。');
   const senders=joinDetails(selected,'senders'),payments=joinDetails(selected,'payments');
   const verified=selected.every(part=>part.verified!==null)
    ?new Set(selected.flatMap(part=>part.verified.map(member=>member.id))):null;
-  const result=activityDistribution(members,day,senders,payments,range,verified);
+  const result=activityDistribution(members,day,senders,payments,range,verified,options);
   if(senders&&!result.sendHistory)console.warn('WARNING: 会員一覧の最終送信と送信明細の範囲が一致せず、内訳を保留しました。');
   return result;
  };
- const distribution={recent30:summarize(recent,periods.recent30),calendar:summarize(parts,periods.calendar)};
+ const distribution={recent30:summarize(recent,periods.recent30,{includeAcquisitionFunnel:true}),calendar:summarize(parts,periods.calendar)};
  const row=[day,observedAt,...metrics.flat(),JSON.stringify(distribution)];
  const auth=new google.auth.GoogleAuth({credentials:JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON),scopes:['https://www.googleapis.com/auth/spreadsheets']});
  await save(google.sheets({version:'v4',auth}),process.env.SPREADSHEET_ID,row);

@@ -2,6 +2,30 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {activityDistribution,activityPeriods,cohortMeasure,joinDetails,parseCohortMembers,parsePaymentHistory,parseSenderHistory} from './user-retention.mjs';
 
+test('publishes only code-level funnel counts and preserves missing report stages',()=>{
+ const day='2026-12-09';
+ const range={from:'2026-11-10',to:day};
+ const members=[
+  {id:'1',code:'yahoo',registered:'2026-12-01',login:day,send:day},
+  {id:'2',code:'yahoo',registered:'2026-12-01',login:day,send:null},
+  {id:'3',code:'none',registered:'2026-12-02',login:day,send:day},
+  {id:'4',code:null,registered:'2026-12-03',login:null,send:null},
+  {id:'5',code:'older',registered:'2026-11-09',login:null,send:null},
+ ];
+ const sent=new Map([['1',3],['3',1]]);
+ const verified=new Set(['1','2']);
+ const options={includeAcquisitionFunnel:true};
+ assert.deepEqual(activityDistribution(members,day,sent,null,range,verified,options).acquisitionFunnel,[
+  ['yahoo',2,2,1,1],['none',1,0,1,0],[null,1,0,0,0],
+ ]);
+ assert.deepEqual(activityDistribution(members,day,null,null,range,verified,options).acquisitionFunnel[0],
+  ['yahoo',2,2,null,null]);
+ assert.deepEqual(activityDistribution(members,day,sent,null,range,null,options).acquisitionFunnel[0],
+  ['yahoo',2,null,1,null]);
+ const noCode=members.map(({code,...member})=>member);
+ assert.equal(activityDistribution(noCode,day,sent,null,range,verified,options).acquisitionFunnel,undefined);
+});
+
 test('matches each detail report to its confirmed registration cohort before combining',()=>{
  const parts=[
   {members:[{id:'1'}],payments:new Map([['1',300],['2',120],['3',200]])},
