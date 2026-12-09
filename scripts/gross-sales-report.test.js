@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseGrossSales, parsePaidMaleAllUsagePt } from './gross-sales-report.js';
+import { parseGrossSales, parseMalePointActivity, parsePaidMaleAllUsagePt } from './gross-sales-report.js';
 
 const date = { iso: '2026-10-06', display: '2026/10/06' };
 
@@ -34,6 +34,8 @@ test('reads 有料男性の全利用Pt, not the duplicate 無料男性 metric, a
     + '<tr><th>日時</th><th>売上</th><th>売上</th><th>課金者数</th><th>メール送信</th><th>旧チャット</th><th>新チャット</th><th>日記編集</th><th>日記コメ</th><th>ログイン</th><th>全利用Pt</th><th>Ptリセット</th><th>メール送信</th><th>旧チャット</th><th>新チャット</th><th>日記編集</th><th>日記コメ</th><th>ログイン</th><th>全利用Pt</th><th>Ptリセット</th><th>売上</th></tr>'
     + '<tr><td>2026-10-06</td><td>650,660</td><td>649,330</td><td>129</td><td>-1</td><td>0</td><td>0</td><td>-2</td><td>-3</td><td>100</td><td>-63,020</td><td>-1,655</td><td>-7,861</td><td>0</td><td>0</td><td>-6</td><td>0</td><td>1,620</td><td>-6,247</td><td>-149,880</td><td>3,000</td></tr></table>';
   assert.equal(parsePaidMaleAllUsagePt(html, date), 63020);
+  assert.deepEqual(parseMalePointActivity(html, date.iso), [1720, 7873]);
+  assert.throws(() => parseMalePointActivity(html.replace('-7,861',''), date.iso), /確認できません/);
 });
 
 test('does not use a different date for 有料男性の全利用Pt', () => {
