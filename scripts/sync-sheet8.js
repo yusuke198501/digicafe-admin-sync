@@ -24,6 +24,8 @@ import {acquisitionRegistrationUrl,codeSnapshotCell,collectCodeBilling,enableAcq
 import {parseKaidanMetrics,parseKaidanMonth} from './kaidan-report.js';
 import { parsePaidMaleAllUsagePt } from './gross-sales-report.js';
 import { fetchPaymentPoints } from './payment-points.js';
+import { parseMalePointActivity } from './gross-sales-report.js';
+import { enablePointActivityColumns } from './point-activity-columns.mjs';
 import { hourlyVoluntaryLeaves, fetchVoluntaryLeaves } from './voluntary-leaves.js';
 
 const BASE = 'https://log.digicafe.jp/partner/';
@@ -562,7 +564,15 @@ async function main() {
       none:available('none'),yahoo:available('yahoo')}}));
   }
   if(monthAgeEnabled)row.push(...monthAge);
-  const endColumn=monthAgeEnabled?'CG':codeSnapshotEnabled?'CE':monthBillingEnabled?'CD':todayBillingEnabled?'CB':'BZ';
+  const pointActivityEnabled=monthAgeEnabled&&await enablePointActivityColumns(sheets,spreadsheetId,Math.max(85,gridWidth)).catch(()=>{
+    console.warn('WARNING: ポイント分析の書き込み列を確認できません。');
+    return false;
+  });
+  if(pointActivityEnabled){
+    try { row.push(...parseMalePointActivity(await ptHtml,date)); }
+    catch { console.warn('WARNING: 男性ログイン付与Ptと消費Ptは未取得です。'); row.push('',''); }
+  }
+  const endColumn=pointActivityEnabled?'CI':monthAgeEnabled?'CG':codeSnapshotEnabled?'CE':monthBillingEnabled?'CD':todayBillingEnabled?'CB':'BZ';
   const result = finalSnapshot ? await saveFinalSnapshot(sheets,spreadsheetId,timestamps,row) : await sheets.spreadsheets.values.append({spreadsheetId,range:`${SHEET}!A:${endColumn}`,valueInputOption:'RAW',insertDataOption:'INSERT_ROWS',requestBody:{values:[row]}});
   const range = result.data.updates?.updatedRange;
   if (!range) throw new Error('追記結果の範囲がありません。');

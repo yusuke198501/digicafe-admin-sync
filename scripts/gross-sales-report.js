@@ -26,6 +26,35 @@ function tableRows($, table) {
     }));
 }
 
+const spendingLabels = ['メール送信', '旧チャット', '新チャット', '日記編集', '日記コメ'];
+
+export function parseMalePointActivity(html, isoDate) {
+  const $ = cheerio.load(html);
+  const matches = [];
+  for (const table of $('table').toArray()) {
+    const rows = tableRows($, table);
+    for (let i = 1; i < rows.length; i++) {
+      const groups = rows[i - 1];
+      const header = rows[i];
+      const dateIndex = header.findIndex(label => ['日時', '日付', '年月日'].includes(label));
+      if (dateIndex < 0 || !groups.includes('有料男性') || !groups.includes('無料男性')) continue;
+      const dataRows = rows.slice(i + 1).filter(row => dateKey(row[dateIndex]) === dateKey(isoDate));
+      if (dataRows.length !== 1) continue;
+      const read = label => ['有料男性', '無料男性'].flatMap(group => {
+        const indexes = header.flatMap((name, index) => name === label && groups[index] === group ? [index] : []);
+        return indexes.length === 1 ? [numberValue(dataRows[0][indexes[0]])] : [null];
+      });
+      const login = read('ログイン');
+      const spending = spendingLabels.flatMap(read);
+      if (login.every(n => Number.isSafeInteger(n) && n >= 0) && spending.every(n => Number.isSafeInteger(n) && n <= 0)) {
+        matches.push([login.reduce((sum, n) => sum + n, 0), spending.reduce((sum, n) => sum - n, 0)]);
+      }
+    }
+  }
+  if (matches.length !== 1) throw new Error('男性のログイン付与Ptと消費Ptの列を確認できません。');
+  return matches[0];
+}
+
 /** Extract the exact-date グロス売上 value from the status/pt report. */
 export function parseGrossSales(html, date) {
   const $ = cheerio.load(html);
