@@ -27,7 +27,7 @@ import { fetchPaymentPoints } from './payment-points.js';
 import { parseMalePointActivity } from './gross-sales-report.js';
 import { enablePointActivityColumns, enablePointBalanceColumns } from './point-activity-columns.mjs';
 import { parseMalePointBalance } from './male-point-balance.mjs';
-import {parseReceiveHours,prepareReceiveHours,recordReceiveHours} from './receive-hours.mjs';
+import {parseReceiveHours,parseReplyHours,prepareReceiveHours,recordReceiveHours} from './receive-hours.mjs';
 import { hourlyVoluntaryLeaves, fetchVoluntaryLeaves } from './voluntary-leaves.js';
 
 const BASE = 'https://log.digicafe.jp/partner/';
@@ -377,26 +377,48 @@ async function main() {
   const mailUrl = new URL('mailnum_uf', BASE);
   mailUrl.search = new URLSearchParams({sex:'1',sort:'times',mail_start:date,mail_end:date,created_at_start:date,created_at_end:date,folder_rcv_source:'point',account_scope:'all',sum:'集計'});
   if(process.env.RECEIVE_HISTORY_DAYS){
-    const days=Number(process.env.RECEIVE_HISTORY_DAYS);
-    if(!Number.isInteger(days)||days<1||days>14)throw Error('受信の再集計日数は1〜14日です。');
-    const pool=createPartnerReportPool({account:required('LOG_ACCOUNT'),password:required('LOG_PASSWORD'),deadline:start.getTime()+210000});
+    const input=process.env.RECEIVE_HISTORY_DAYS;
+    const pool=createPartnerReportPool({account:required('LOG_ACCOUNT'),password:required('LOG_PASSWORD'),deadline:start.getTime()+255000});
     const destination=await prepareReceiveHours(sheets,spreadsheetId,metadata.data.sheets);
     const today=actualTimestamp.slice(0,10);
-    let saved=0;
-    for(let offset=days;offset>=0;offset--){
-      const day=new Date(Date.parse(today+'T00:00:00Z')-offset*86400000).toISOString().slice(0,10);
-      const throughHour=offset===0?Number(actualTimestamp.slice(11,13)):24;
-      if(!throughHour)continue;
+    const dateRange=input.match(/^(\d{4}-\d\d-\d\d):(\d{4}-\d\d-\d\d)$/);
+    const days=Number(input);
+    const dayAt=offset=>new Date(Date.parse(today+'T00:00:00Z')-offset*86400000).toISOString().slice(0,10);
+    let dates;
+    if(dateRange){
+      const [from,to]=dateRange.slice(1);
+      const startDate=Date.parse(from+'T00:00:00Z');
+      const endDate=Date.parse(to+'T00:00:00Z');
+      const length=(endDate-startDate)/86400000+1;
+      if(!Number.isInteger(length)||length<1||length>14||to>=today||[from,to].some(value=>new Date(value+'T00:00:00Z').toISOString().slice(0,10)!==value))
+        throw Error('受信の再集計は、前日までの1〜14日を指定してください。');
+      dates=Array.from({length},(_,i)=>new Date(startDate+i*86400000).toISOString().slice(0,10));
+    }else{
+      if(!Number.isInteger(days)||days<1||days>14)throw Error('受信の再集計日数は1〜14日です。');
+      dates=Array.from({length:days+1},(_,i)=>dayAt(days-i));
+    }
+    const tasks=dates.map(day=>({day,throughHour:day===today?Number(actualTimestamp.slice(11,13)):24})).filter(x=>x.throughHour>0);
+    const fetched=await Promise.allSettled(tasks.map(async ({day,throughHour})=>{
       const request=new URL(mailUrl);
       for(const field of ['mail_start','mail_end','created_at_start','created_at_end'])request.searchParams.set(field,day);
+      const html=await pool.get(request.href);
+      const hours=parseReceiveHours(html,day,throughHour);
+      const replies=parseReplyHours(html,throughHour);
+      if(dateRange&&[hours,replies].some(series=>series.some(row=>!row||row.includes(null))))
+        throw Error('全体とA/B/C/Eの受信・返信24時間分がそろっていません。');
+      return {hours,replies};
+    }));
+    let saved=0;
+    for(const [i,{day}] of tasks.entries()){
       try{
-        const hours=parseReceiveHours(await pool.get(request.href),day,throughHour);
-        await recordReceiveHours(sheets,spreadsheetId,destination,day,offset===0?actualTimestamp:day+' 23:59:59',hours);
+        const result=fetched[i];
+        if(result.status==='rejected')throw result.reason;
+        await recordReceiveHours(sheets,spreadsheetId,destination,day,day===today?actualTimestamp:day+' 23:59:59',result.value.hours,result.value.replies);
         saved++;
       }catch(error){console.warn(`WARNING: ${day}の受信集計を記録できませんでした。${error.message}`);}
     }
     console.log(JSON.stringify({receiveHoursSaved:saved}));
-    if(saved<days)throw Error('時間帯別受信に未取得日があります。');
+    if(saved!==tasks.length)throw Error('時間帯別受信に未取得日があります。');
     return;
   }
   if(process.env.ACCOUNT_ACTIVITY_ONLY==='true'){
@@ -626,9 +648,13 @@ async function main() {
   try{
     const throughHour=finalSnapshot?24:Number(timestamp.slice(11,13));
     if(throughHour){
-      const hours=parseReceiveHours(await mailHtml,date,throughHour);
+      const html=await mailHtml;
+      const hours=parseReceiveHours(html,date,throughHour);
+      let replies=null;
+      try{replies=parseReplyHours(html,throughHour);}
+      catch(error){console.warn(`WARNING: 時間帯別返信を取得できませんでした。${error.message}`);}
       const destination=await prepareReceiveHours(sheets,spreadsheetId,metadata.data.sheets);
-      await recordReceiveHours(sheets,spreadsheetId,destination,date,timestamp,hours);
+      await recordReceiveHours(sheets,spreadsheetId,destination,date,timestamp,hours,replies);
     }
   }catch(error){console.warn(`WARNING: 時間帯別受信は未取得です。${error.message}`);}
   try{
