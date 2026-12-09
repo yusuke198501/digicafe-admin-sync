@@ -116,7 +116,9 @@ export function parsePayers(html, date) {
 function dailyPointReport(html,date){
   const [,spending]=parseMalePointActivity(html,date);
   const [,sales]=parsePayers(html,date);
-  return [date,spending,sales];
+  let usage=null;
+  try { usage=parsePaidMaleAllUsagePt(html,{iso:date}); } catch {}
+  return [date,spending,sales,usage];
 }
 export function parseMembers(html) {
   const $ = cheerio.load(html);
@@ -387,7 +389,7 @@ async function main() {
     const records=await collectDailyPoints(dates,(from,to)=>pool.get(pointReportUrl(BASE,from,to)),dailyPointReport);
     const savedDays=new Set(records.map(row=>row[0]));
     await saveDailyPoints(sheets,spreadsheetId,metadata.data.sheets,records);
-    console.log(JSON.stringify({dailyPointsSaved:records.length,from:dates[0],to:dates.at(-1),missing:dates.filter(day=>!savedDays.has(day))}));
+    console.log(JSON.stringify({dailyPointsSaved:records.length,allUsageSaved:records.filter(row=>row[3]!==null).length,from:dates[0],to:dates.at(-1),missing:dates.filter(day=>!savedDays.has(day))}));
     if(!records.length)throw Error('指定期間の日別消費Ptを取得できませんでした。');
     return;
   }
