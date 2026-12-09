@@ -27,7 +27,7 @@ import { fetchPaymentPoints } from './payment-points.js';
 import { parseMalePointActivity } from './gross-sales-report.js';
 import { enablePointActivityColumns, enablePointBalanceColumns } from './point-activity-columns.mjs';
 import { parseMalePointBalance } from './male-point-balance.mjs';
-import {parseReceiveHours,prepareReceiveHours,recordReceiveHours} from './receive-hours.mjs';
+import {parseReceiveHours,parseReplyHours,prepareReceiveHours,recordReceiveHours} from './receive-hours.mjs';
 import { hourlyVoluntaryLeaves, fetchVoluntaryLeaves } from './voluntary-leaves.js';
 
 const BASE = 'https://log.digicafe.jp/partner/';
@@ -401,16 +401,19 @@ async function main() {
     const fetched=await Promise.allSettled(tasks.map(async ({day,throughHour})=>{
       const request=new URL(mailUrl);
       for(const field of ['mail_start','mail_end','created_at_start','created_at_end'])request.searchParams.set(field,day);
-      const hours=parseReceiveHours(await pool.get(request.href),day,throughHour);
-      if(dateRange&&hours.some(row=>!row||row.includes(null)))throw Error('全体とA/B/C/Eの24時間分がそろっていません。');
-      return hours;
+      const html=await pool.get(request.href);
+      const hours=parseReceiveHours(html,day,throughHour);
+      const replies=parseReplyHours(html,throughHour);
+      if(dateRange&&[hours,replies].some(series=>series.some(row=>!row||row.includes(null))))
+        throw Error('全体とA/B/C/Eの受信・返信24時間分がそろっていません。');
+      return {hours,replies};
     }));
     let saved=0;
     for(const [i,{day}] of tasks.entries()){
       try{
         const result=fetched[i];
         if(result.status==='rejected')throw result.reason;
-        await recordReceiveHours(sheets,spreadsheetId,destination,day,day===today?actualTimestamp:day+' 23:59:59',result.value);
+        await recordReceiveHours(sheets,spreadsheetId,destination,day,day===today?actualTimestamp:day+' 23:59:59',result.value.hours,result.value.replies);
         saved++;
       }catch(error){console.warn(`WARNING: ${day}の受信集計を記録できませんでした。${error.message}`);}
     }
@@ -645,9 +648,13 @@ async function main() {
   try{
     const throughHour=finalSnapshot?24:Number(timestamp.slice(11,13));
     if(throughHour){
-      const hours=parseReceiveHours(await mailHtml,date,throughHour);
+      const html=await mailHtml;
+      const hours=parseReceiveHours(html,date,throughHour);
+      let replies=null;
+      try{replies=parseReplyHours(html,throughHour);}
+      catch(error){console.warn(`WARNING: 時間帯別返信を取得できませんでした。${error.message}`);}
       const destination=await prepareReceiveHours(sheets,spreadsheetId,metadata.data.sheets);
-      await recordReceiveHours(sheets,spreadsheetId,destination,date,timestamp,hours);
+      await recordReceiveHours(sheets,spreadsheetId,destination,date,timestamp,hours,replies);
     }
   }catch(error){console.warn(`WARNING: 時間帯別受信は未取得です。${error.message}`);}
   try{
