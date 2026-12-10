@@ -25,7 +25,19 @@ export function cohortListUrl(form,from,to,verifiedOnly=false){
  return new URL('list?'+query,base).href;
 }
 
-export function parseCohortMembers(html,from,to,verifiedOnly=false){
+function memberAgeBand(ageText,birthdayText,observedDay){
+ const years=ageText?.normalize('NFKC').trim().match(/^(\d{1,3})\s*(?:歳|才)?$/);
+ let age=years?Number(years[1]):null;
+ if(age===null&&birthdayText){
+  const birthday=datePart(birthdayText.trim().replace(/^(\d{4})年(\d{1,2})月(\d{1,2})日(?:\s|$).*/,(_,y,m,d)=>y+'-'+m.padStart(2,'0')+'-'+d.padStart(2,'0')));
+  if(birthday&&birthday<=observedDay)
+   age=Number(observedDay.slice(0,4))-Number(birthday.slice(0,4))-(observedDay.slice(5)<birthday.slice(5)?1:0);
+ }
+ if(age===null||age<0||age>120)return 6;
+ return Math.max(0,Math.min(5,Math.floor(age/10)-1));
+}
+
+export function parseCohortMembers(html,from,to,verifiedOnly=false,observedDay=to){
  const $=cheerio.load(html);
  const form=$('input[name="sum"]').closest('form');
  const blank=name=>{
@@ -43,6 +55,8 @@ export function parseCohortMembers(html,from,to,verifiedOnly=false){
  if(table.length!==1)throw Error('会員一覧の表を特定できません。');
  const labels=table.find('tr').first().children('th,td').map((_,c)=>$(c).text().trim()).get();
  const codeIndex=labels.indexOf('広告コード');
+ const ageIndex=labels.findIndex(label=>['年齢','実年齢'].includes(label));
+ const birthdayIndex=labels.indexOf('生年月日');
  const indexes=['ユーザID','登録日時','ログイン日時','最終送信'].map(label=>labels.indexOf(label));
  if(indexes.includes(-1))throw Error('会員一覧の列が一致しません。');
  const members=[],seen=new Set();
@@ -55,7 +69,10 @@ export function parseCohortMembers(html,from,to,verifiedOnly=false){
   const registered=datePart(reg);
   if(!registered||registered<from||registered>to)throw Error('登録日が対象範囲外です。');
   const code=codeIndex<0?undefined:$(cells[codeIndex]).text().trim();
-  members.push({id,registered,login:datePart(login),send:datePart(send),...(code===undefined?{}:{code:/^[a-z0-9][a-z0-9_.-]{0,63}$/i.test(code)?code.toLowerCase():null})});
+  const ageBand=ageIndex>=0||birthdayIndex>=0?memberAgeBand(
+   ageIndex>=0?$(cells[ageIndex]).text():undefined,birthdayIndex>=0?$(cells[birthdayIndex]).text():undefined,observedDay,
+  ):undefined;
+  members.push({id,registered,login:datePart(login),send:datePart(send),...(code===undefined?{}:{code:/^[a-z0-9][a-z0-9_.-]{0,63}$/i.test(code)?code.toLowerCase():null}),...(ageBand===undefined?{}:{ageBand})});
  }
  if(members.length!==count)throw Error('会員一覧の件数が一致しません。');
  return members;
@@ -170,6 +187,23 @@ function earlyLoginByCode(members,day){
  return [...groups.values()].sort((a,b)=>b[2]+b[3]-a[2]-a[3]||b[1]-a[1]||String(a[0]).localeCompare(String(b[0])));
 }
 
+function earlyLoginDetails(members,day,payments,verified){
+ const cutoff=addDays(day,-8);
+ const groups=new Map();
+ for(const member of members){
+  if(member.registered>cutoff||![0,1].includes(activityBucket(member,'login',day)))continue;
+  if(!groups.has(member.code))groups.set(member.code,new Map());
+  const bands=groups.get(member.code);
+  const band=member.ageBand??6;
+  const row=bands.get(band)??[band,0,verified?0:null,payments?0:null];
+  row[1]++;
+  if(verified?.has(member.id))row[2]++;
+  if(payments?.has(member.id))row[3]++;
+  bands.set(band,row);
+ }
+ return [...groups].map(([code,bands])=>[code,[...bands.values()].sort((a,b)=>a[0]-b[0])]);
+}
+
 function acquisitionFunnel(members,verified,senders){
  if(!members.every(member=>Object.hasOwn(member,'code')))return null;
  const groups=new Map();
@@ -195,7 +229,10 @@ export function activityDistribution(members,day,senders,payments,{from,to},veri
  };
  const distribution={members:eligible.length,from,to,login:tally('login'),send:tally('send')};
  const earlyLogin=earlyLoginByCode(eligible,day);
- if(earlyLogin)distribution.earlyLogin=earlyLogin;
+ if(earlyLogin){
+  distribution.earlyLogin=earlyLogin;
+  distribution.earlyLoginDetails=earlyLoginDetails(eligible,day,payments,verified);
+ }
  const mail=senders&&eligible.every(member=>activityBucket(member,'send',day)===7||senders.has(member.id))?senders:null;
  if(includeAcquisitionFunnel){
   const funnel=acquisitionFunnel(eligible,verified,mail);
@@ -319,7 +356,7 @@ async function main(){
   Promise.all(ranges.map(async range=>{
    const {from,to}=range;
    const [members,senders,payments,verified]=await Promise.all([
-    pool.get(cohortListUrl(form,from,to)).then(html=>parseCohortMembers(html,from,to)),
+    pool.get(cohortListUrl(form,from,to)).then(html=>parseCohortMembers(html,from,to,false,day)),
     loadHistory(senderHistoryUrl(from,to,day),parseSenderHistory,'送信履歴 '+from+'〜'+to,range),
     loadHistory(paymentHistoryUrl(from,to,day),parsePaymentHistory,'課金履歴 '+from+'〜'+to,range),
     loadAgeVerified(from,to),
