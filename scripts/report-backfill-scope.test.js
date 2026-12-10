@@ -13,7 +13,7 @@ async function collectWrites(backfill,receive=false,detailed=false,total=false,s
   const sheets={spreadsheets:{values:{get:async()=>({data:{values:[]}}),batchUpdate:async(req)=>{written=req.requestBody.data;}}}};
   const boxes=['A','B','C','E','I','J','M','Q'];
   const metrics=new Proxy({accountSendStats:new Map([['id',{interaction:10,individual:2,broadcast:3,interactionReceive:7,individualReceive:4,broadcastReceive:6}]]),registrationMetrics:{registrations:5,ageVerifications:2},abceReceiveTotal:100},{get:(target,key)=>key in target?target[key]:1});
-  const context={google:{auth:{GoogleAuth:function(){}},sheets:()=>sheets},required:key=>key==='GOOGLE_SERVICE_ACCOUNT_JSON'?'{}':'sheet',loadNameToId:async()=>new Map(),currentTimeJst:()=> '08:50',SHEET_NAMES:['目標＆振分'],process:{env:{REPORT_DATE:backfill?'2026-11-06':''}},console,
+  const context={google:{auth:{GoogleAuth:function(){}},sheets:()=>sheets},required:key=>key==='GOOGLE_SERVICE_ACCOUNT_JSON'?'{}':'sheet',ID_MAP_SHEET_CANDIDATES:[],loadReportSheetInputs:async()=>({nameToId:new Map(),valuesBySheet:new Map([['目標＆振分',(await sheets.spreadsheets.values.get()).data.values]])}),currentTimeJst:()=> '08:50',SHEET_NAMES:['目標＆振分'],process:{env:{REPORT_DATE:backfill?'2026-11-06':''}},console,
     shouldRefreshWeeklySummary,
     locateTargetRow:()=>({row:3892,metricColumns:{grossReceiveIndex:2,ufReceiveIndex:4,grossDauIndex:8},registrationColumns:{registrations:23,ageVerifications:25,newMaleReceive:27,newMaleDau:29}}),
     locateBoxTargetRow:()=>({row:3902,columns:Object.fromEntries(boxes.map((b,i)=>[b,{receiveIndex:2+4*i,dauIndex:4+4*i}]))}),

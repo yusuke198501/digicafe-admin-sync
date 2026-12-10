@@ -32,7 +32,7 @@ test('actual today-only update keeps staff columns and moves timestamp while wri
   const rows=[['11/6(金)','DC'],[],[],[],Array.from({length:52},(_,i)=>i===51?'担当者':'')];
   let written;
   const sheets={spreadsheets:{values:{get:async()=>({data:{values:rows}}),batchUpdate:async(req)=>{written=req.requestBody.data;}}}};
-  const context={google:{auth:{GoogleAuth:function(){}},sheets:()=>sheets},required:key=>key==='GOOGLE_SERVICE_ACCOUNT_JSON'?'{}':'sheet',loadNameToId:async()=>new Map([['担当者','id']]),currentTimeJst:()=> '17:42',SHEET_NAMES:['目標＆振分'],text:x=>String(x??'').replace(/\s/g,''),abceReceiveWrites};
+  const context={google:{auth:{GoogleAuth:function(){}},sheets:()=>sheets},required:key=>key==='GOOGLE_SERVICE_ACCOUNT_JSON'?'{}':'sheet',ID_MAP_SHEET_CANDIDATES:[],loadReportSheetInputs:async()=>({nameToId:new Map([['担当者','id']]),valuesBySheet:new Map([['目標＆振分',(await sheets.spreadsheets.values.get()).data.values]])}),currentTimeJst:()=> '17:42',SHEET_NAMES:['目標＆振分'],text:x=>String(x??'').replace(/\s/g,''),abceReceiveWrites};
   context.accountStatsForTarget=accountStatsForTarget;
   const run=vm.runInNewContext(functions+'\n'+update+'\nupdateTodayResults',context);
   for (const date of [{iso:'2026-11-06',label:'11/6'},{iso:'2026-11-07',label:'11/7'},{iso:'2026-12-01',label:'12/1'}]) {

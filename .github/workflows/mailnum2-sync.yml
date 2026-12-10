@@ -60,7 +60,7 @@ jobs:
 
       - run: npm install --ignore-scripts --no-audit --no-fund
 
-      - run: node --test scripts/network-retry.test.js scripts/report-slot-guard.test.js scripts/zero-on-missing.test.js
+      - run: node --test scripts/network-retry.test.js scripts/report-slot-guard.test.js scripts/zero-on-missing.test.js scripts/sheets-read.test.js scripts/report-sheet-inputs.test.js
 
       - run: |
           if ($env:WEEKLY_SUMMARY_ONLY -eq 'true') {
