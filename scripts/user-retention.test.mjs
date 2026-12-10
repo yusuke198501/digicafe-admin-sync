@@ -2,6 +2,23 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {activityDistribution,activityPeriods,cohortMeasure,joinDetails,parseCohortMembers,parsePaymentHistory,parseSenderHistory} from './user-retention.mjs';
 
+test('groups early login stops by code and age with matched aggregate counts only',()=>{
+ const day='2026-12-10';
+ const range={from:'2026-11-11',to:day};
+ const members=[
+  {id:'1',code:'yahoo',ageBand:1,registered:'2026-12-01',login:'2026-12-01'},
+  {id:'2',code:'yahoo',ageBand:1,registered:'2026-12-01',login:'2026-12-02'},
+  {id:'3',code:'yahoo',registered:'2026-12-01',login:'2026-12-02'},
+  {id:'4',code:'yahoo',ageBand:2,registered:'2026-12-01',login:'2026-12-10'},
+ ];
+ const paid=new Map([['1',300],['4',100]]);
+ const checked=new Set(['1','3','4']);
+ const result=activityDistribution(members,day,null,paid,range,checked);
+ assert.deepEqual(result.earlyLoginDetails,[['yahoo',[[1,2,1,1],[6,1,1,0]]]]);
+ assert.deepEqual(activityDistribution(members,day,null,null,range,null).earlyLoginDetails,[['yahoo',[[1,2,null,null],[6,1,null,null]]]]);
+ assert.ok(!JSON.stringify(result.earlyLoginDetails).includes('"id"'));
+});
+
 test('publishes only code-level funnel counts and preserves missing report stages',()=>{
  const day='2026-12-09';
  const range={from:'2026-11-10',to:day};
