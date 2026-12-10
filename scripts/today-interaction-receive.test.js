@@ -26,7 +26,7 @@ test('today-only writes four results to AW:AZ, preserves name and treats a genui
   const rows=[['11/9(月)','DC'],[],Array.from({length:53},(_,i)=>i===51?'受信':i===52?'実本数':''),[],Array.from({length:53},(_,i)=>i===52?'担当者':'')];
   let written;
   const sheets={spreadsheets:{values:{get:async()=>({data:{values:rows}}),batchUpdate:async r=>written=r.requestBody.data}}};
-  const context={google:{auth:{GoogleAuth:function(){}},sheets:()=>sheets},required:k=>k==='GOOGLE_SERVICE_ACCOUNT_JSON'?'{}':'sheet',loadNameToId:async()=>new Map([['担当者','id']]),currentTimeJst:()=> '11:05',SHEET_NAMES:['目標＆振分'],text,abceReceiveWrites};
+  const context={google:{auth:{GoogleAuth:function(){}},sheets:()=>sheets},required:k=>k==='GOOGLE_SERVICE_ACCOUNT_JSON'?'{}':'sheet',ID_MAP_SHEET_CANDIDATES:[],loadReportSheetInputs:async()=>({nameToId:new Map([['担当者','id']]),valuesBySheet:new Map([['目標＆振分',(await sheets.spreadsheets.values.get()).data.values]])}),currentTimeJst:()=> '11:05',SHEET_NAMES:['目標＆振分'],text,abceReceiveWrites};
   context.accountStatsForTarget=accountStatsForTarget;
   const run=vm.runInNewContext(functions+'\n'+update+'\nupdateTodayResults',context);
   await run(new Map([['id',{interaction:12,individual:3,broadcast:4,interactionReceive:0}]]),{iso:'2026-11-09',label:'11/9'},100);

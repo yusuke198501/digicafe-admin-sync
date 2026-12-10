@@ -1,3 +1,5 @@
+import { sheetsRead } from './sheets-read.js';
+
 const DAY_COLUMNS_START = 22; // W
 const ROLLING_DAY_LABELS = ['７日前', '６日前', '５日前', '４日前', '３日前', '２日前', '昨日'];
 
@@ -46,9 +48,9 @@ function monthKey(date) {
 // revised-goal boundary at row 43 and mix goals with the original results.
 export async function loadWeeklySummarySources({ sheets, spreadsheetId, reportDate }) {
   const months = [...new Set(dateSequence(reportDate).map(monthKey))];
-  const metadata = await sheets.spreadsheets.get({
+  const metadata = await sheetsRead(() => sheets.spreadsheets.get({
     spreadsheetId, fields: 'sheets(properties(title))',
-  });
+  }, { retry: false }));
   const titles = new Set((metadata.data.sheets ?? []).map(sheet => sheet.properties.title));
   const sources = months.map(month => {
     const archive = `${month.slice(2, 4)}${month.slice(5, 7)}総合`;
@@ -57,11 +59,11 @@ export async function loadWeeklySummarySources({ sheets, spreadsheetId, reportDa
     return { month, title };
   });
   const titlesToRead = [...new Set(sources.map(source => source.title))];
-  const response = await sheets.spreadsheets.values.batchGet({
+  const response = await sheetsRead(() => sheets.spreadsheets.values.batchGet({
     spreadsheetId,
     ranges: titlesToRead.map(title => `'${title}'!A1:K80`),
     valueRenderOption: 'FORMATTED_VALUE',
-  });
+  }, { retry: false }));
   const rowsByTitle = new Map(titlesToRead.map((title, index) =>
     [title, response.data.valueRanges?.[index]?.values ?? []]));
   return Object.fromEntries(sources.map(({ month, title }) => {

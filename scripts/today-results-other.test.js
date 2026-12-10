@@ -26,7 +26,7 @@ test('yesterday target and other row are updated without touching the next day o
  const rows=[['11/8(日)','DC'],[],Array.from({length:53},(_,i)=>i===51?'受信':i===52?'実本数':''),[],Array.from({length:53},(_,i)=>i===52?'担当者':''),Array.from({length:53},(_,i)=>i===52?'その他':''),['11/8(日)','feliz'],[],['11/9(月)','DC']];
  let writes;
  const sheets={spreadsheets:{values:{get:async()=>({data:{values:rows}}),batchUpdate:async r=>writes=r.requestBody.data}}};
- const ctx={google:{auth:{GoogleAuth:function(){}},sheets:()=>sheets},required:k=>k==='GOOGLE_SERVICE_ACCOUNT_JSON'?'{}':'sheet',loadNameToId:async()=>new Map([['担当者','id']]),currentTimeJst:()=> '12:20',SHEET_NAMES:['目標＆振分'],text:x=>String(x??'').replace(/\s/g,''),abceReceiveWrites,accountStatsForTarget,console};
+ const ctx={google:{auth:{GoogleAuth:function(){}},sheets:()=>sheets},required:k=>k==='GOOGLE_SERVICE_ACCOUNT_JSON'?'{}':'sheet',ID_MAP_SHEET_CANDIDATES:[],loadReportSheetInputs:async()=>({nameToId:new Map([['担当者','id']]),valuesBySheet:new Map([['目標＆振分',(await sheets.spreadsheets.values.get()).data.values]])}),currentTimeJst:()=> '12:20',SHEET_NAMES:['目標＆振分'],text:x=>String(x??'').replace(/\s/g,''),abceReceiveWrites,accountStatsForTarget,console};
  const run=vm.runInNewContext(functions+'\n'+update+'\nupdateTodayResults',ctx);
  await run(accounts,{iso:'2026-11-08',label:'11/8'},100);
  assert.deepEqual(JSON.parse(JSON.stringify(writes.slice(0,2))),[{range:"'目標＆振分'!AW5:AZ5",values:[[30,20,500,15]]},{range:"'目標＆振分'!AW6:AZ6",values:[[70,0,500,25]]}]);

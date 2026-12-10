@@ -13,6 +13,7 @@ import { cumulativeLoginAccountMetrics } from './login-account-hourly.js';
 import { buildWeeklySummaryWrites, loadWeeklySummarySources, shouldRefreshWeeklySummary } from './weekly-summary.js';
 import { parseKaidanMetrics } from './kaidan-report.js';
 import { networkRetry } from './network-retry.js';
+import { loadReportSheetInputs } from './report-sheet-inputs.js';
 import { numberOrZero, valueOrDefault, requestOrNull } from './zero-on-missing.js';
 
 const LOGIN_URL = 'https://log.digicafe.jp/partner/';
@@ -747,26 +748,6 @@ function locateIndividualTargetRow(values, date, hour, sheetName) {
   };
 }
 
-function normalizeSheetName(value) {
-  return String(value ?? '').replace(/[\s_]/g, '');
-}
-
-async function loadNameToId(sheets, spreadsheetId) {
-  const metadata = await sheets.spreadsheets.get({
-    spreadsheetId,
-    fields: 'sheets.properties(title)',
-  });
-  const titles = (metadata.data.sheets ?? []).map((sheet) => sheet.properties?.title).filter(Boolean);
-  const idMapSheet = titles.find((title) => ID_MAP_SHEET_CANDIDATES
-    .some((candidate) => normalizeSheetName(candidate) === normalizeSheetName(title)));
-  if (!idMapSheet) throw new Error(`名前・ID対応表が見つかりません。確認済みタブ: ${titles.join(', ')}`);
-
-  const response = await sheets.spreadsheets.values.get({ spreadsheetId, range: `'${idMapSheet}'!A:B` });
-  return new Map((response.data.values ?? []).slice(1)
-    .filter((row) => row[0] && row[1])
-    .map((row) => [text(row[1]), text(row[0])]));
-}
-
 function locateTodayResultTargets(values, date, nameToId, sheetName) {
   const titleIndex = values.findIndex(([columnA, columnB]) => text(columnA).startsWith(date.label) && text(columnB) === 'DC');
   if (titleIndex < 0) throw new Error(`${date.label} DC block was not found in ${sheetName}.`);
@@ -845,7 +826,7 @@ async function updateSheet(metrics, hour, date, canRunForSlot) {
   });
   const sheets = google.sheets({ version: 'v4', auth });
   const spreadsheetId = required('SPREADSHEET_ID');
-  const nameToId = await loadNameToId(sheets, spreadsheetId);
+  const { nameToId, valuesBySheet } = await loadReportSheetInputs(sheets, spreadsheetId, SHEET_NAMES, ID_MAP_SHEET_CANDIDATES);
   const executionTime = currentTimeJst();
   const results = [];
   let weeklySourceRowsByMonth = null;
@@ -862,9 +843,7 @@ async function updateSheet(metrics, hour, date, canRunForSlot) {
     }
   }
   for (const sheetName of SHEET_NAMES) {
-    const range = `'${sheetName}'!A:BF`;
-    const source = await sheets.spreadsheets.values.get({ spreadsheetId, range });
-    const values = source.data.values ?? [];
+    const values = valuesBySheet.get(sheetName);
     const target = locateTargetRow(values, date, hour, sheetName);
     const boxTarget = locateBoxTargetRow(values, date, hour, sheetName);
     const individualTarget = locateIndividualTargetRow(values, date, hour, sheetName);
@@ -972,13 +951,12 @@ async function updateTodayResults(accountSendStats, date, abceReceiveTotal) {
   });
   const sheets = google.sheets({ version: 'v4', auth });
   const spreadsheetId = required('SPREADSHEET_ID');
-  const nameToId = await loadNameToId(sheets, spreadsheetId);
+  const { nameToId, valuesBySheet } = await loadReportSheetInputs(sheets, spreadsheetId, SHEET_NAMES, ID_MAP_SHEET_CANDIDATES);
   const executionTime = currentTimeJst();
   const results = [];
 
   for (const sheetName of SHEET_NAMES) {
-    const source = await sheets.spreadsheets.values.get({ spreadsheetId, range: `'${sheetName}'!A:BF` });
-    const values = source.data.values ?? [];
+    const values = valuesBySheet.get(sheetName);
     const targets = locateTodayResultTargets(values, date, nameToId, sheetName);
     const todayResultTimeRow = locateTodayResultTimeRow(values, date, sheetName);
     const writes = targets.flatMap((target) => {
