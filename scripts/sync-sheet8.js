@@ -34,6 +34,30 @@ const BASE = 'https://log.digicafe.jp/partner/';
 const SHEET = "'シート8'";
 const TODAY_BILLING_HEADERS = ['当日登録の当日課金者数','当日登録の当日課金額'];
 const MONTH_BILLING_HEADERS = ['当月登録の当月課金者数','当月登録の当月課金額'];
+const PAID_LOGIN_HEADERS = ["入金履歴あり男性ログイン数（当月登録）","入金履歴あり男性ログイン数（前月登録）","入金履歴あり男性ログイン数（前々月以前の登録）"];
+async function storePaidCohortLogins(sheets,spreadsheetId,width,rowNumber,timestamp,counts) {
+  if(width<96||!counts.some(Number.isSafeInteger))return;
+  const values=sheets.spreadsheets.values;
+  const sheetId=1467610996;
+  if(width===96){
+    const tail=await values.get({spreadsheetId,range:`${SHEET}!CR1`});
+    if(tail.data.values?.[0]?.[0]!=='有料男性メール送信以外の消費Pt')throw Error('シート8のCR列を確認できません。');
+    await sheets.spreadsheets.batchUpdate({spreadsheetId,requestBody:{requests:[
+      {appendDimension:{sheetId,dimension:'COLUMNS',length:PAID_LOGIN_HEADERS.length}},
+      {updateCells:{start:{sheetId,rowIndex:0,columnIndex:96},rows:[{values:PAID_LOGIN_HEADERS.map(stringValue=>({userEnteredValue:{stringValue}}))}],fields:'userEnteredValue'}},
+    ]}});
+  }else{
+    if(width<99)throw Error('入金履歴ありのログイン集計列を確認できません。');
+    const header=await values.get({spreadsheetId,range:`${SHEET}!CS1:CU1`,valueRenderOption:'UNFORMATTED_VALUE'});
+    if(PAID_LOGIN_HEADERS.some((label,i)=>header.data.values?.[0]?.[i]!==label))throw Error('入金履歴ありのログイン集計列の列名が一致しません。');
+  }
+  const stamp=await values.get({spreadsheetId,range:`${SHEET}!A${rowNumber}`,valueRenderOption:'UNFORMATTED_VALUE'});
+  if(stamp.data.values?.[0]?.[0]!==timestamp)throw Error('ログイン集計の対象行が移動しました。');
+  const range=`${SHEET}!CS${rowNumber}:CU${rowNumber}`;
+  await values.update({spreadsheetId,range,valueInputOption:'RAW',requestBody:{values:[counts]}});
+  const saved=await values.get({spreadsheetId,range,valueRenderOption:'UNFORMATTED_VALUE'});
+  if(counts.some((count,i)=>count!==(saved.data.values?.[0]?.[i]??'')))throw Error('ログイン集計の保存内容が一致しません。');
+}
 export function validateSnapshotDestination(sheets) {
   const sheet = sheets?.find(s => s.properties?.sheetId === 1467610996)?.properties;
   if (!sheet || sheet.title !== 'シート8' || sheet.gridProperties?.columnCount < 78) throw new Error('シート8の書き込み先を確認できません。');
@@ -176,14 +200,14 @@ export function memberQuery(html, date, type) {
   return q;
 }
 // Last-login membership is captured prospectively, rather than reconstructed later.
-export function cohortLoginQuery(html, date, previousMonth = false) {
+export function cohortLoginQuery(html, date, previousMonth = false, paidOnly = false) {
   const day = new Date(`${date}T00:00:00Z`);
   if (!Number.isFinite(day.getTime()) || day.toISOString().slice(0,10) !== date) throw new Error('集計日が不正です。');
   const month = day.getUTCMonth() - (previousMonth ? 1 : 0);
   const start = new Date(Date.UTC(day.getUTCFullYear(),month,1));
   const end = new Date(Date.UTC(day.getUTCFullYear(),month+1,0));
   const q = memberQuery(html,date,'login');
-  q.set('is_paying','0'); // Both paying and non-paying males.
+  q.set('is_paying',paidOnly?'1':'0');
   q.set('regist_start',start.toISOString().slice(0,10));
   q.set('regist_end',end.toISOString().slice(0,10));
   return q;
@@ -543,6 +567,13 @@ async function main() {
     url.search = typeof prior==='string' ? existingCohortLoginQuery(html,date,prior==='existingPaid') : cohortLoginQuery(html,date,prior);
     return parseMembers(await partnerGet(url.href));
   },message=>console.warn(message),result=>acquisition.push({metric:['AB 当月登録ログイン','AC 2ヶ月目登録ログイン','AD 既存登録ログイン','AE 入金済既存ログイン'][i],...result}))));
+  const paidCohortLoginPromise=gridWidth>=96?Promise.all([false,true].map((previousMonth,i)=>cohortLoginOrBlank(async()=>{
+    const html=await formHtml;
+    if(!html)throw Error('会員検索フォームがありません。');
+    const url=new URL('list',BASE);
+    url.search=cohortLoginQuery(html,date,previousMonth,true);
+    return parseMembers(await partnerGet(url.href));
+  },message=>console.warn(message),result=>acquisition.push({metric:['CS 入金履歴あり当月登録ログイン','CT 入金履歴あり前月登録ログイン'][i],...result})))):Promise.resolve(['','']);
   async function memberCount(type) {
     const html = await formHtml;
     if (!html) throw new Error('会員検索フォームがありません。');
@@ -599,6 +630,8 @@ async function main() {
   const [voluntaryLeaves] = await leavePromise;
   const ga4ActiveUsers = await ga4Promise;
   let cohortLogins = await cohortLoginPromise;
+  // Keep the fresh existing-payer count before the legacy cohort row can carry it forward.
+  const paidCohortLogins=[...await paidCohortLoginPromise,cohortLogins[3]];
   if(cohortLogins.some(v=>!Number.isSafeInteger(v)||v<0)) {
     let history=previous?[[previous[0],previous[27],previous[28],previous[29],previous[30]]]:[];
     const eligible=timestamps.map((r,i)=>({stamp:String(r[0]),i})).filter(r=>slot(r.stamp)&&r.stamp.slice(0,10)===date&&r.stamp<timestamp);
@@ -661,6 +694,10 @@ async function main() {
   while (verified.length < row.length && row.slice(verified.length).every(v => v === '')) verified.push('');
   if (JSON.stringify(verified) !== JSON.stringify(row)) throw new Error('追記後の照合に失敗しました。');
   console.log(JSON.stringify({range,timestamp:row[0],fieldCount:row.length,boxFieldsAvailable:row.slice(33).map(v=>v!=='')}));
+  try{
+    const rowNumber=Number(range.match(/!A(\d+):/)?.[1]);
+    if(Number.isSafeInteger(rowNumber)&&rowNumber>=2)await storePaidCohortLogins(sheets,spreadsheetId,gridWidth,rowNumber,timestamp,paidCohortLogins);
+  }catch(error){console.warn('WARNING: 入金履歴ありの登録時期別ログイン数を保存できません。 '+safeFetchFailure(error));}
   if(gridWidth>=90){
     try{
       const rowNumber=Number(range.match(/!A(\d+):/)?.[1]);
