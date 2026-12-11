@@ -379,7 +379,7 @@ async function fetchArchiveMetricsWithRetry(source) {
   throw new Error('mailnum2 metrics could not be retrieved.');
 }
 
-async function loginToReport() {
+export async function loginToReport() {
   const client = wrapper(axios.create({ jar: new CookieJar(), maxRedirects: 5, timeout: 45000, validateStatus: () => true }));
   await networkRetry('log.digicafe.jp: login page', () => client.get(LOGIN_URL, { headers: REQUEST_HEADERS }));
   const response = await networkRetry('log.digicafe.jp: login submission', () => client.post(LOGIN_URL, new URLSearchParams({
