@@ -35,10 +35,12 @@ const SHEET = "'シート8'";
 const TODAY_BILLING_HEADERS = ['当日登録の当日課金者数','当日登録の当日課金額'];
 const MONTH_BILLING_HEADERS = ['当月登録の当月課金者数','当月登録の当月課金額'];
 const PAID_LOGIN_HEADERS = ["入金履歴あり男性ログイン数（当月登録）","入金履歴あり男性ログイン数（前月登録）","入金履歴あり男性ログイン数（前々月以前の登録）"];
-async function storePaidCohortLogins(sheets,spreadsheetId,width,rowNumber,timestamp,counts) {
-  if(width<96||!counts.some(Number.isSafeInteger))return;
+const PAID_SENDER_HEADERS = ["入金履歴あり男性送信ユーザー数（当月登録）","入金履歴あり男性送信ユーザー数（前月登録）","入金履歴あり男性送信ユーザー数（前々月以前の登録）"];
+async function storePaidCohorts(sheets,spreadsheetId,width,rowNumber,timestamp,counts,senders) {
+  if(width<96||(!counts.some(Number.isSafeInteger)&&!senders))return;
   const values=sheets.spreadsheets.values;
   const sheetId=1467610996;
+  let senderColumns=false;
   if(width===96){
     const tail=await values.get({spreadsheetId,range:`${SHEET}!CR1`});
     if(tail.data.values?.[0]?.[0]!=='有料男性メール送信以外の消費Pt')throw Error('シート8のCR列を確認できません。');
@@ -48,15 +50,31 @@ async function storePaidCohortLogins(sheets,spreadsheetId,width,rowNumber,timest
     ]}});
   }else{
     if(width<99)throw Error('入金履歴ありのログイン集計列を確認できません。');
-    const header=await values.get({spreadsheetId,range:`${SHEET}!CS1:CU1`,valueRenderOption:'UNFORMATTED_VALUE'});
-    if(PAID_LOGIN_HEADERS.some((label,i)=>header.data.values?.[0]?.[i]!==label))throw Error('入金履歴ありのログイン集計列の列名が一致しません。');
+    const header=await values.get({spreadsheetId,range:`${SHEET}!CS1:${width>=102?'CX':'CU'}1`,valueRenderOption:'UNFORMATTED_VALUE'});
+    const labels=header.data.values?.[0]??[];
+    if(PAID_LOGIN_HEADERS.some((label,i)=>labels[i]!==label))throw Error('入金履歴ありのログイン集計列の列名が一致しません。');
+    if(senders&&width===99){
+      try{
+        await sheets.spreadsheets.batchUpdate({spreadsheetId,requestBody:{requests:[
+          {appendDimension:{sheetId,dimension:'COLUMNS',length:PAID_SENDER_HEADERS.length}},
+          {updateCells:{start:{sheetId,rowIndex:0,columnIndex:99},rows:[{values:PAID_SENDER_HEADERS.map(stringValue=>({userEnteredValue:{stringValue}}))}],fields:'userEnteredValue'}},
+        ]}});
+        senderColumns=true;
+      }catch(error){console.warn('WARNING: 登録時期別の送信人数の列を追加できません。 '+safeFetchFailure(error));}
+    }else if(senders){
+      senderColumns=PAID_SENDER_HEADERS.every((label,i)=>labels[i+3]===label);
+    }
+    if(senders&&!senderColumns)console.warn('WARNING: 登録時期別の送信人数の列を確認できません。');
   }
+  if(!senderColumns&&!counts.some(Number.isSafeInteger))return;
   const stamp=await values.get({spreadsheetId,range:`${SHEET}!A${rowNumber}`,valueRenderOption:'UNFORMATTED_VALUE'});
-  if(stamp.data.values?.[0]?.[0]!==timestamp)throw Error('ログイン集計の対象行が移動しました。');
-  const range=`${SHEET}!CS${rowNumber}:CU${rowNumber}`;
-  await values.update({spreadsheetId,range,valueInputOption:'RAW',requestBody:{values:[counts]}});
+  if(stamp.data.values?.[0]?.[0]!==timestamp)throw Error('登録時期別集計の対象行が移動しました。');
+  const range=`${SHEET}!CS${rowNumber}:${senderColumns?'CX':'CU'}${rowNumber}`;
+  const row=senderColumns?[...counts,...senders]:counts;
+  await values.update({spreadsheetId,range,valueInputOption:'RAW',requestBody:{values:[row]}});
   const saved=await values.get({spreadsheetId,range,valueRenderOption:'UNFORMATTED_VALUE'});
-  if(counts.some((count,i)=>count!==(saved.data.values?.[0]?.[i]??'')))throw Error('ログイン集計の保存内容が一致しません。');
+  if(row.some((count,i)=>count!==(saved.data.values?.[0]?.[i]??'')))throw Error('登録時期別集計の保存内容が一致しません。');
+  if(senderColumns)console.log(JSON.stringify({paidSenderCohortsSaved:{timestamp,counts:senders}}));
 }
 export function validateSnapshotDestination(sheets) {
   const sheet = sheets?.find(s => s.properties?.sheetId === 1467610996)?.properties;
@@ -150,6 +168,45 @@ export function parseMembers(html) {
   const count = number(match[1]);
   if (count >= 10000) throw new Error('会員一覧の上限に達しています。');
   return count;
+}
+export function parsePaidSenderCohorts(html,date,total) {
+  const $=cheerio.load(html);
+  const form=$('input[name="sum"]').closest('form');
+  if(form.length!==1||!form.find('[name="sex"][value="0"]:checked').length||
+    !form.find('[name="is_paying"][value="1"]:checked').length||
+    !['start','end'].every(bound=>{
+      const registration=form.find(`[name="regist_${bound}"]`);
+      return form.find(`[name="message_sent_${bound}"]`).val()===date&&
+        registration.length===1&&(registration.attr('value')??'')==='';
+    }))
+    throw Error('送信会員一覧の集計条件が一致しません。');
+  const counts=[0,0,0];
+  if(total===0)return counts;
+  const table=$('table').filter((_,element)=>$(element).find('tr').first().text().includes('保持Pt'));
+  if(table.length!==1)throw Error('送信会員一覧の表を特定できません。');
+  const rows=table.find('tr');
+  const labels=rows.first().children('th,td').map((_,cell)=>$(cell).text().trim()).get();
+  const [idIndex,registrationIndex,sendIndex]=['ユーザID','登録日時','最終送信'].map(label=>labels.indexOf(label));
+  if([idIndex,registrationIndex,sendIndex].includes(-1))throw Error('送信会員一覧の列が一致しません。');
+  const previousMonth=new Date(Date.UTC(Number(date.slice(0,4)),Number(date.slice(5,7))-2,1)).toISOString().slice(0,7);
+  const datePart=(value)=>value.trim().slice(0,10).replaceAll('/','-');
+  const seen=new Set();
+  for(const row of rows.slice(1).toArray()){
+    const cells=$(row).children('td');
+    if(cells.length!==labels.length)continue;
+    const id=cells.eq(idIndex).text().trim();
+    const registered=datePart(cells.eq(registrationIndex).text());
+    const sent=datePart(cells.eq(sendIndex).text());
+    const registrationDate=new Date(registered+'T00:00:00Z');
+    if(!/^\d+$/.test(id)||seen.has(id)||sent!==date||!Number.isFinite(registrationDate.getTime())||
+      registrationDate.toISOString().slice(0,10)!==registered||registered>date)
+      throw Error('送信会員一覧の行を確認できません。');
+    seen.add(id);
+    const month=registered.slice(0,7);
+    counts[month===date.slice(0,7)?0:month===previousMonth?1:2]++;
+  }
+  if(seen.size!==total)throw Error('送信会員一覧の件数が一致しません。');
+  return counts;
 }
 export function maleReceiveUrl(date) {
   const day = new Date(`${date}T00:00:00Z`);
@@ -574,12 +631,19 @@ async function main() {
     url.search=cohortLoginQuery(html,date,previousMonth,true);
     return parseMembers(await partnerGet(url.href));
   },message=>console.warn(message),result=>acquisition.push({metric:['CS 入金履歴あり当月登録ログイン','CT 入金履歴あり前月登録ログイン'][i],...result})))):Promise.resolve(['','']);
+  let paidSenderCohorts=null;
   async function memberCount(type) {
     const html = await formHtml;
     if (!html) throw new Error('会員検索フォームがありません。');
     const url = new URL('list',BASE);
     url.search = memberQuery(html,date,type);
-    return [parseMembers(await partnerGet(url.href))];
+    const report=await partnerGet(url.href);
+    const total=parseMembers(report);
+    if(type==='message_sent'&&!finalSnapshot){
+      try{paidSenderCohorts=parsePaidSenderCohorts(report,date,total);}
+      catch(error){console.warn('WARNING: 登録時期別の送信人数を集計できません。 '+safeFetchFailure(error));}
+    }
+    return [total];
   }
   const ptHtml = partnerGet(pointReportUrl(BASE,date)).catch(()=>null);
   const publicGet=(url,label,timeout=90000)=>networkRetry(label,async()=>{const remaining=start.getTime()+225000-Date.now();if(remaining<=0)throw new Error('Collection deadline');return axios.get(url,{timeout:Math.min(timeout,remaining),maxRedirects:0,headers:{'User-Agent':'Mozilla/5.0'}});},{attempts:2});
@@ -696,8 +760,9 @@ async function main() {
   console.log(JSON.stringify({range,timestamp:row[0],fieldCount:row.length,boxFieldsAvailable:row.slice(33).map(v=>v!=='')}));
   try{
     const rowNumber=Number(range.match(/!A(\d+):/)?.[1]);
-    if(Number.isSafeInteger(rowNumber)&&rowNumber>=2)await storePaidCohortLogins(sheets,spreadsheetId,gridWidth,rowNumber,timestamp,paidCohortLogins);
-  }catch(error){console.warn('WARNING: 入金履歴ありの登録時期別ログイン数を保存できません。 '+safeFetchFailure(error));}
+    const verifiedSenderCohorts=paidSenderCohorts?.reduce((sum,count)=>sum+count,0)===row[3]?paidSenderCohorts:null;
+    if(Number.isSafeInteger(rowNumber)&&rowNumber>=2)await storePaidCohorts(sheets,spreadsheetId,gridWidth,rowNumber,timestamp,paidCohortLogins,verifiedSenderCohorts);
+  }catch(error){console.warn('WARNING: 入金履歴ありの登録時期別集計を保存できません。 '+safeFetchFailure(error));}
   if(gridWidth>=90){
     try{
       const rowNumber=Number(range.match(/!A(\d+):/)?.[1]);

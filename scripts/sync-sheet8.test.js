@@ -7,7 +7,7 @@ import { carryForwardZeros } from './sync-sheet8.js';
 import { cohortMailUrl, parseCohortMail } from './sync-sheet8.js';
 import { registrationUrl, parseRegistrations } from './sync-sheet8.js';
 import { cohortSalesUrl, parseCohortSales, buildSnapshotRow } from './sync-sheet8.js';
-import { parseInteractions, parsePayers, parseMembers, memberQuery, slot, jstTimestamp, collectionWindowValid, maleReceiveUrl, parseMaleReceive } from './sync-sheet8.js';
+import { parseInteractions, parsePayers, parseMembers, parsePaidSenderCohorts, memberQuery, slot, jstTimestamp, collectionWindowValid, maleReceiveUrl, parseMaleReceive } from './sync-sheet8.js';
 const hours = Array.from({length:24},(_,i)=>`<tr><td>${i}時</td><td>${i===0?312:0}</td><td>${i===0?335:0}</td><td>0</td><td>0</td><td>8</td><td>${i===0?1009:0}</td><td>${i===0?82:0}</td></tr>`).join('');
 const mail = `<h3>UF_MKT系データ(ログインアカウント別/時間毎)</h3><div><table><tr><th></th><th colspan="7">全体</th></tr><tr><th>やり取り送信</th><th>やり取り受信</th><th>個別送信</th><th>個別受信</th><th>同報配信キャラ数</th><th>同報配信</th><th>同報受信</th></tr>${hours}<tr><td>合計</td><td>312</td><td>335</td><td>0</td><td>0</td><td>8</td><td>1009</td><td>82</td></tr></table></div>`;
 test('exact interaction and broadcast columns, excluding broadcast character count',()=>assert.deepEqual(parseInteractions(mail),[312,335,1009,82]));
@@ -18,6 +18,21 @@ test('paid male sales excludes gross and sponsor',()=>{
   assert.deepEqual(parsePayers(html,'2026-10-15'),[34,148710]); assert.throws(()=>parsePayers(html,'2026-10-14'));
 });
 test('member counts fail closed',()=>{assert.equal(parseMembers('抽出件数 3,151 件'),3151); assert.throws(()=>parseMembers('ログイン')); assert.throws(()=>parseMembers('抽出件数 10,000 件'));});
+test('paid male sender cohorts partition the same complete report across the new year',()=>{
+  const date='2027-01-02';
+  const form=`<form><input name="sum"><input name="sex" type="radio" value="0" checked>
+    <input name="is_paying" type="radio" value="1" checked><input name="regist_start"><input name="regist_end">
+    <input name="message_sent_start" value="${date}"><input name="message_sent_end" value="${date}"></form>`;
+  const report=(id='2',sent=date)=>`${form}<table><tr><th>ユーザID</th><th>登録日時</th><th>保持Pt</th><th>最終送信</th></tr>
+    <tr><td>1</td><td>2027/01/01 13:00:00</td><td>30</td><td>${date} 08:00:00</td></tr>
+    <tr><td>${id}</td><td>2026-12-31 13:00:00</td><td>30</td><td>${sent} 08:00:00</td></tr></table>`;
+  assert.deepEqual(parsePaidSenderCohorts(report(),date,2),[1,1,0]);
+  assert.deepEqual(parsePaidSenderCohorts(form,date,0),[0,0,0]);
+  assert.throws(()=>parsePaidSenderCohorts(report(),date,3));
+  assert.throws(()=>parsePaidSenderCohorts(report('1'),date,2));
+  assert.throws(()=>parsePaidSenderCohorts(report('2','2027-01-01'),date,2));
+  assert.throws(()=>parsePaidSenderCohorts(report().replace('name="is_paying" type="radio" value="1"','name="is_paying" type="radio" value="0"'),date,2));
+});
 test('member query preserves checked area and paid cohort, clears other dates',()=>{
   const q=memberQuery('<form><input name="sum" value="集計"><input name="message_sent_start"><input name="login_start" value="2020-01-01"><input name="area[]" type="checkbox" checked value="1"><input name="area[]" type="checkbox" checked value="2"><input name="is_paying" type="radio" checked value="0"></form>','2026-10-15','message_sent');
   assert.equal(q.get('is_paying'),'1'); assert.equal(q.get('sex'),'0'); assert.equal(q.get('login_start'),''); assert.equal(q.get('message_sent_start'),'2026-10-15'); assert.deepEqual(q.getAll('area[]'),['1','2']);
