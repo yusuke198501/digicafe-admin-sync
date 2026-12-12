@@ -56,10 +56,11 @@ test('J-L retain source formulas and M uses characters; includes Sato but exclud
   const incomplete = block(); incomplete[4][0] = '';
   assert.throws(() => buildShiftCheckResult(incomplete, {row:2,start:5,end:8},36), /送信合計/);
 });
-function fakeSheets({ validation = false, mismatch = false } = {}) {
+function fakeSheets({ validation = false, mismatch = false, dcPrefix = false } = {}) {
   const writes = [];
   let read = 0;
   const destination = [['日付', ...Array(7).fill(''),'結果時間','結果送信数','結果受信数','結果同報配信キャラ数'],[day.serial]];
+  if (dcPrefix) destination[0] = destination[0].map((v,i) => i>=8 ? `DC${v}` : v);
   const spreadsheets = {
     get: async p => p.ranges ? {data:{sheets:[{data:[{rowData:[{values:[validation ? {dataValidation:{}} : {}]}]}]}]}}
       : {data:{sheets:['目標＆振分','シフトチェック'].map(title=>({properties:{title,gridProperties:{rowCount:100,columnCount:106}}}))}},
@@ -76,6 +77,11 @@ test('updates only the matched J-M row and M header, then verifies readback', as
   const result = await updateShiftCheck({sheets,spreadsheetId:'book',day,fetchHtml:async()=>report()});
   assert.equal(result.written,true);assert.equal(writes.length,1);
   assert.deepEqual(writes[0].requestBody.data.map(d=>d.range),["'シフトチェック'!M1","'シフトチェック'!J2:M2"]);
+});
+test('current DC-prefixed headers remain intact during the morning update', async () => {
+  const fake = fakeSheets({dcPrefix:true});
+  await updateShiftCheck({...fake,spreadsheetId:'book',day,fetchHtml:async()=>report()});
+  assert.equal(fake.writes[0].requestBody.data[0].values[0][0],'DC結果同報配信キャラ数');
 });
 test('validation/source failure and dry run do not write; a failed verification never replays writes', async () => {
   let fake = fakeSheets({validation:true});
