@@ -9,7 +9,7 @@ on:
         required: false
         type: string
       shift_check_dry_run:
-        description: J-M列の前日集計を読取のみで検証（前回出勤日も変更しない）
+        description: DC J-M・Feliz O-Q列の前日集計を読取のみで検証（前回出勤日も変更しない）
         required: false
         type: boolean
         default: false
@@ -43,7 +43,7 @@ jobs:
       - run: npm install --ignore-scripts --no-audit --no-fund
 
       - id: shift_check_tests
-        run: node --test scripts/shift-check-results.test.js
+        run: node --test scripts/shift-check-results.test.js scripts/feliz-shift-check-results.test.js
 
       - run: node scripts/sync-previous-results.js
         if: ${{ !inputs.shift_check_dry_run }}
@@ -51,6 +51,15 @@ jobs:
           REPORT_DATE: ${{ inputs.report_date }}
           LOG_ACCOUNT: ${{ secrets.LOG_ACCOUNT }}
           LOG_PASSWORD: ${{ secrets.LOG_PASSWORD }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          PREVIOUS_RESULTS_SPREADSHEET_ID: ${{ secrets.PREVIOUS_RESULTS_SPREADSHEET_ID }}
+
+      - name: Update previous day Feliz shift check O-Q
+        if: ${{ !cancelled() && steps.shift_check_tests.outcome == 'success' }}
+        run: node scripts/sync-feliz-shift-check.js
+        env:
+          REPORT_DATE: ${{ inputs.report_date }}
+          SHIFT_CHECK_DRY_RUN: ${{ inputs.shift_check_dry_run && '1' || '0' }}
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           PREVIOUS_RESULTS_SPREADSHEET_ID: ${{ secrets.PREVIOUS_RESULTS_SPREADSHEET_ID }}
 

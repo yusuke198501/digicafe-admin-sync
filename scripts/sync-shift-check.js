@@ -16,8 +16,8 @@ export async function updateShiftCheck({ sheets, spreadsheetId, day, fetchHtml, 
     ranges: [`'目標＆振分'!A1:B${sourceGrid.rowCount}`, `'シフトチェック'!B1:M${targetGrid.rowCount}`], valueRenderOption: 'UNFORMATTED_VALUE',
   }));
   const [sourceDates, destinationRows] = inputs.data.valueRanges.map(r => r.values || []);
-  if (!['結果時間','結果送信数','結果受信数'].every((label, i) => destinationRows[0]?.[i + 8] === label)
-    || !['結果同報配信数','結果同報配信キャラ数'].includes(destinationRows[0]?.[11])) throw new Error('J〜M列の見出しが変更されています。');
+  if (!['結果時間','結果送信数','結果受信数'].every((label, i) => [label, `DC${label}`].includes(destinationRows[0]?.[i + 8]))
+    || !['結果同報配信数','結果同報配信キャラ数','DC結果同報配信数','DC結果同報配信キャラ数'].includes(destinationRows[0]?.[11])) throw new Error('J〜M列の見出しが変更されています。');
   const layout = locateShiftCheck(sourceDates, destinationRows, day);
   const block = await sheetsRead(() => sheets.spreadsheets.values.get({ spreadsheetId,
     range: `'目標＆振分'!AX${layout.blockRow}:DB${layout.end}`, valueRenderOption: 'UNFORMATTED_VALUE',
@@ -30,7 +30,7 @@ export async function updateShiftCheck({ sheets, spreadsheetId, day, fetchHtml, 
   const result = buildShiftCheckResult(block.data.values || [], layout, broadcast.total);
   if (dryRun) return { ...result, people: broadcast.people, written: false };
   await sheets.spreadsheets.values.batchUpdate({ spreadsheetId, requestBody: { valueInputOption: 'USER_ENTERED', data: [
-    { range: "'シフトチェック'!M1", values: [['結果同報配信キャラ数']] },
+    { range: "'シフトチェック'!M1", values: [[destinationRows[0][11].startsWith('DC') ? 'DC結果同報配信キャラ数' : '結果同報配信キャラ数']] },
     { range: result.range, values: result.values },
   ] } });
   const reread = await sheetsRead(() => sheets.spreadsheets.values.get({ spreadsheetId, range: result.range, valueRenderOption: 'UNFORMATTED_VALUE' }));

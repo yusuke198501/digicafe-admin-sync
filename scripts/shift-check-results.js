@@ -59,13 +59,13 @@ export function parseBroadcastCharacters(html, day) {
   return { people, total: people.reduce((sum, person) => sum + person.count, 0) };
 }
 
-export function locateShiftCheck(sourceDates, destinationRows, day) {
-  const starts = sourceDates.map((r, i) => r[0] === day.serial && clean(r[1]) === 'DC' ? i : -1).filter(i => i >= 0);
+export function locateShiftCheck(sourceDates, destinationRows, day, site = 'DC') {
+  const starts = sourceDates.map((r, i) => r[0] === day.serial && clean(r[1]) === site ? i : -1).filter(i => i >= 0);
   const destinations = destinationRows.map((r, i) => r[0] === day.serial ? i + 1 : -1).filter(i => i > 1);
-  if (starts.length !== 1 || destinations.length !== 1) throw new Error('対象日のDCブロックまたはシフトチェック行が不明・重複しています。');
+  if (starts.length !== 1 || destinations.length !== 1) throw new Error(`対象日の${site}ブロックまたはシフトチェック行が不明・重複しています。`);
   const start = starts[0];
   let end = sourceDates.findIndex((r, i) => i > start && typeof r[0] === 'number' && ['DC', 'feliz'].includes(clean(r[1])));
-  if (end < 0) throw new Error('DCブロックの終端を確認できません。');
+  if (end < 0) throw new Error(`${site}ブロックの終端を確認できません。`);
   return { row: destinations[0], blockRow: start + 1, start: start + 5, end };
 }
 
