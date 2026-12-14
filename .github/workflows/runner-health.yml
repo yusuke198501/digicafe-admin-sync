@@ -1,17 +1,146 @@
-name: UF-0049 ランナー状態診断
+name: UF-0049 validation snapshot
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  diagnose:
+  reply-snapshot:
+    if: github.ref == 'refs/heads/codex/validation-reply-snapshot-20261214'
     runs-on: [self-hosted, Windows, X64, UF-0049]
-    timeout-minutes: 3
+    timeout-minutes: 12
     defaults:
       run:
         shell: powershell
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
-          persist-credentials: false
-      - run: powershell -NoProfile -File scripts/runner-health.ps1
+          node-version: '22'
+      - name: Install isolated database client
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $toolPath = Join-Path $env:RUNNER_TEMP ('reply-sql-tools-' + $env:GITHUB_RUN_ID)
+          npm install --prefix $toolPath --ignore-scripts --no-save --no-audit --no-fund mysql2@3.26.6
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Query and encrypt results
+        env:
+          REPLY_DB_HOST: ${{ secrets.DC_SEND_LOG_MYSQL_HOST }}
+          REPLY_DB_USER: ${{ secrets.DC_MAIL_DETAIL_MYSQL_USER }}
+          REPLY_DB_PASSWORD: ${{ secrets.DC_MAIL_DETAIL_MYSQL_PASSWORD }}
+          REPLY_EXTRACT_CONFIG: ${{ secrets.AUTO_REPLY_VALIDATION_ONE_TIME_CONFIG }}
+        run: |
+          @'
+          'use strict';
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const crypto = require('node:crypto');
+          const zlib = require('node:zlib');
+          const mysql = require(path.join(process.env.RUNNER_TEMP, 'reply-sql-tools-' + process.env.GITHUB_RUN_ID, 'node_modules', 'mysql2', 'promise'));
+          
+          const csvColumns = ['target_uid', 'JUSHINN_UID', 'first_send_date', 'first_reply_date', 'JUSHINN_OP_FLG', 'is_paying', 'is_confirmed_identity'];
+          const idPattern = /^[1-9][0-9]{0,14}$/;
+          const monthPattern = /^20\d\d-(0[1-9]|1[0-2])$/;
+          const datePattern = /^20\d\d-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d{1,6})?$/;
+          
+          function required(name) {
+            if (!process.env[name]) throw Object.assign(new Error(), {code:'SETUP_MISSING'});
+            return process.env[name];
+          }
+          function safe(condition, code) {
+            if (!condition) throw Object.assign(new Error(), {code});
+          }
+          function makeOptions() {
+            const endpoint = new URL('mysql://' + required('REPLY_DB_HOST').trim());
+            safe(!endpoint.username && !endpoint.password && !endpoint.search && !endpoint.hash && ['', '/'].includes(endpoint.pathname), 'INVALID_ENDPOINT');
+            return {
+              host: endpoint.hostname,
+              port: Number(endpoint.port || 3306),
+              database: 'digicafe',
+              user: required('REPLY_DB_USER'),
+              password: required('REPLY_DB_PASSWORD'),
+              dateStrings:true,
+              supportBigNumbers:true,
+              bigNumberStrings:true,
+              connectTimeout:12000
+            };
+          }
+          function recordLine(row, asOf) {
+            const values = csvColumns.map(name => row[name] === null ? 'NULL' : String(row[name]));
+            const [from, to, sent, reply, state, paid, confirmed] = values;
+            safe(idPattern.test(from) && idPattern.test(to) && datePattern.test(sent) && sent < asOf, 'INVALID_RECORD');
+            safe(reply === 'NULL' || (datePattern.test(reply) && reply > sent && reply < asOf), 'INVALID_REPLY');
+            safe(/^[0-3]$/.test(state) && /^(?:[01]|NULL)$/.test(paid) && /^(?:[01]|NULL)$/.test(confirmed), 'INVALID_FLAGS');
+            return values.join(',');
+          }
+          function seal(payload, publicKey, outputPath) {
+            const key = crypto.randomBytes(32);
+            const iv = crypto.randomBytes(12);
+            const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+            const encrypted = Buffer.concat([cipher.update(zlib.gzipSync(JSON.stringify(payload))), cipher.final()]);
+            const encryptedKey = crypto.publicEncrypt({key:publicKey, padding:crypto.constants.RSA_PKCS1_OAEP_PADDING, oaepHash:'sha256'}, key);
+            const envelope = {version:1, key:encryptedKey.toString('base64'), iv:iv.toString('base64'), tag:cipher.getAuthTag().toString('base64'), ciphertext:encrypted.toString('base64')};
+            fs.writeFileSync(outputPath, JSON.stringify(envelope), {flag:'wx'});
+          }
+          async function main() {
+            const config = JSON.parse(required('REPLY_EXTRACT_CONFIG'));
+            const ids = Array.isArray(config.ids) ? [...new Set(config.ids.map(String))] : [];
+            safe(ids.length > 0 && ids.length <= 400 && ids.every(id => idPattern.test(id)), 'INVALID_FILTER');
+            safe([config.close,config.active].every(month => monthPattern.test(month)), 'INVALID_PERIOD');
+            safe(crypto.createPublicKey(config.publicKey).asymmetricKeyDetails?.modulusLength >= 3072, 'INVALID_TRANSFER_KEY');
+            const connection = await mysql.createConnection(makeOptions());
+            try {
+              const [[clock]] = await connection.query("SELECT DATE_FORMAT(UTC_TIMESTAMP() + INTERVAL 9 HOUR,'%Y-%m-%d %H:%i:%s') AS as_of");
+              const asOf = clock.as_of;
+              safe(datePattern.test(asOf) && asOf.startsWith(config.active + '-'), 'UNEXPECTED_DATABASE_DATE');
+              const placeholders = ids.map(() => '?').join(',');
+              const sql = [
+                "SELECT fs.data_month, fs.target_uid, fs.JUSHINN_UID, fs.first_send_date,",
+                " (SELECT MIN(a.SOUSHINN_DATE) FROM mail_data a",
+                "   WHERE a.SOUSHINN_UID = fs.JUSHINN_UID AND a.JUSHINN_UID = fs.target_uid",
+                "     AND a.SOUSHINN_DATE > fs.first_send_date AND a.SOUSHINN_DATE < ?) AS first_reply_date,",
+                " m.JUSHINN_OP_FLG, u.is_paying, u.is_confirmed_identity",
+                "FROM (SELECT DATE_FORMAT(SOUSHINN_DATE,'%Y-%m') AS data_month,",
+                " SOUSHINN_UID AS target_uid, JUSHINN_UID, MIN(SOUSHINN_DATE) AS first_send_date",
+                " FROM mail_data WHERE SOUSHINN_UID IN (" + placeholders + ")",
+                " AND SOUSHINN_DATE >= ? AND SOUSHINN_DATE < ?",
+                " GROUP BY DATE_FORMAT(SOUSHINN_DATE,'%Y-%m'), SOUSHINN_UID, JUSHINN_UID) fs",
+                "JOIN mail_data m ON m.SOUSHINN_UID = fs.target_uid AND m.JUSHINN_UID = fs.JUSHINN_UID",
+                " AND m.SOUSHINN_DATE = fs.first_send_date",
+                "LEFT JOIN user_data u ON u.uid = fs.JUSHINN_UID",
+                "ORDER BY fs.data_month, fs.target_uid, fs.first_send_date"
+              ].join('\n');
+              const rowsByMonth = new Map([config.close, config.active].map(month => [month, {lines:[csvColumns.join(',')], pairs:new Set(), replies:0}]));
+              const [rows] = await connection.execute(sql, [asOf,...ids,config.close + '-01 00:00:00',asOf]);
+              const allowedIds = new Set(ids);
+              for (const row of rows) {
+                const group = rowsByMonth.get(row.data_month);
+                safe(group && allowedIds.has(String(row.target_uid)) && row.first_send_date.startsWith(row.data_month + '-'), 'UNEXPECTED_MONTH');
+                const pair = row.target_uid + '/' + row.JUSHINN_UID;
+                safe(!group.pairs.has(pair), 'DUPLICATE_DATABASE_PAIR');
+                group.pairs.add(pair);
+                group.lines.push(recordLine(row, asOf));
+                if (row.first_reply_date !== null) group.replies++;
+              }
+              safe(rowsByMonth.get(config.close).pairs.size > 0 && rowsByMonth.get(config.active).pairs.size > 0, 'INCOMPLETE_EXPORT');
+              const batches = Object.fromEntries([...rowsByMonth].map(([month, group]) => [
+                month,{rows:group.pairs.size,replies:group.replies,csv:group.lines.join('\n')}
+              ]));
+              seal({asOf,batches},config.publicKey,path.join(process.env.RUNNER_TEMP,'reply-snapshot-' + process.env.GITHUB_RUN_ID + '.enc.json'));
+              console.log('Read-only extraction completed. Authenticated encrypted transfer prepared.');
+            } finally {
+              await connection.end();
+            }
+          }
+          main().catch(error => {
+            const code = /^[A-Z0-9_]{1,45}$/.test(error?.code ?? '') ? error.code : 'EXTRACTION_FAILED';
+            console.error('Read-only extraction stopped: ' + code);
+            process.exitCode = 1;
+          });
+          '@ | node -
+          exit $LASTEXITCODE
+      - name: Transfer encrypted results
+        uses: actions/upload-artifact@v4
+        with:
+          name: validation-snapshot-encrypted
+          path: ${{ runner.temp }}/reply-snapshot-${{ github.run_id }}.enc.json
+          if-no-files-found: error
+          retention-days: 1
