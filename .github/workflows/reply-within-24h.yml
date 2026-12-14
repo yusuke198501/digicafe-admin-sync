@@ -2,6 +2,8 @@ name: DC 24-hour reply rate
 on:
   schedule:
     - cron: '10 16 * * *'
+    # Retry at 02:37 JST. The collector skips send dates already saved.
+    - cron: '37 17 * * *'
   workflow_dispatch:
     inputs:
       report_date:
