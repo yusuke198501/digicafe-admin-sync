@@ -29,6 +29,7 @@ jobs:
           REPLY_GOOGLE_SERVICE_ACCOUNT: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           REPLY_EXTRACT_CONFIG: ${{ secrets.AUTO_REPLY_VALIDATION_ONE_TIME_CONFIG }}
         run: |
+          $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
           @'
           'use strict';
           const fs = require('node:fs');
@@ -192,9 +193,9 @@ jobs:
               safe(false,'GOOGLE_VALIDATION_ACCESS_' + (error.response?.status || 'FAILED'));
             }
             safe(book.spreadsheetId === spreadsheetId &&
-              [[983423,'受信データ'],[983424,'自動同報初回返信結果'],[983427,'月次集計データ']].every(([id,title])=>book.sheets.some(sheet=>sheet.properties.sheetId===id && sheet.properties.title===title)),
+              [[983423,'\u53d7\u4fe1\u30c7\u30fc\u30bf'],[983424,'\u81ea\u52d5\u540c\u5831\u521d\u56de\u8fd4\u4fe1\u7d50\u679c'],[983427,'\u6708\u6b21\u96c6\u8a08\u30c7\u30fc\u30bf']].every(([id,title])=>book.sheets.some(sheet=>sheet.properties.sheetId===id && sheet.properties.title===title)),
               'VALIDATION_LAYOUT_MISMATCH');
-            const stage = {sheetId:983426,title:'月締めSQL一時取込',hidden:true};
+            const stage = {sheetId:983426,title:'\u6708\u7de0\u3081SQL\u4e00\u6642\u53d6\u8fbc',hidden:true};
             safe(!book.sheets.some(sheet => sheet.properties.sheetId===stage.sheetId || sheet.properties.title===stage.title),'VALIDATION_STAGE_ALREADY_EXISTS');
             return {api,stage,spreadsheetId};
           }
