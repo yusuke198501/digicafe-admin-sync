@@ -1,4 +1,4 @@
-name: UF-0049 phpMyAdmin connectivity check
+name: UF-0049 phpMyAdmin read-only check
 on:
   push:
     branches: [codex/uf0049-phpmyadmin-connectivity]
@@ -6,50 +6,75 @@ on:
 permissions:
   contents: read
 jobs:
-  check:
+  probe:
     runs-on: [self-hosted, Windows, X64, UF-0049]
-    timeout-minutes: 3
+    timeout-minutes: 4
     steps:
-      - name: Check approved phpMyAdmin URL and configured database hosts
+      - name: Authenticate and run a SELECT on each database
         shell: powershell
         env:
-          SEND_HOST: ${{ secrets.DC_SEND_LOG_MYSQL_HOST }}
-          SEND_PORT: ${{ secrets.DC_SEND_LOG_MYSQL_PORT }}
-          MAIL_HOST: ${{ secrets.DC_MAIL_DETAIL_MYSQL_HOST }}
-          MAIL_PORT: ${{ secrets.DC_MAIL_DETAIL_MYSQL_PORT }}
+          SEND_USER: ${{ secrets.DC_SEND_LOG_MYSQL_USER }}
+          SEND_PASSWORD: ${{ secrets.DC_SEND_LOG_MYSQL_PASSWORD }}
+          MAIL_USER: ${{ secrets.DC_MAIL_DETAIL_MYSQL_USER }}
+          MAIL_PASSWORD: ${{ secrets.DC_MAIL_DETAIL_MYSQL_PASSWORD }}
         run: |
-          if ($env:COMPUTERNAME -ne 'UF-0049') { throw 'Wrong runner' }
-          Write-Output 'runner=UF-0049'
-          foreach ($server in 1,2) {
-            try {
-              $result = Invoke-WebRequest -UseBasicParsing -Uri "https://log.digicafe.jp/phpMyAdmin/index.php?server=$server" -MaximumRedirection 0 -TimeoutSec 15 -ErrorAction Stop
-              $form = $result.Content -match 'pma_username' -and $result.Content -match 'pma_password'
-              Write-Output ('phpmyadmin_server_{0}: HTTP {1}; login_form={2}' -f $server, [int]$result.StatusCode, $form)
-            } catch {
-              if ($_.Exception.Response) {
-                Write-Output ('phpmyadmin_server_{0}: HTTP {1}' -f $server, [int]$_.Exception.Response.StatusCode)
-              } else {
-                Write-Output ('phpmyadmin_server_{0}: connection_failed' -f $server)
+          $ErrorActionPreference = 'Stop'
+          if ($env:COMPUTERNAME -ne 'UF-0049') { throw 'Unexpected runner' }
+          $origin = 'https://log.digicafe.jp/phpMyAdmin/'
+          function Get-Inputs([string]$html) {
+            $items = @{}
+            foreach ($tag in [regex]::Matches($html, '(?is)<input\b[^>]*>')) {
+              $attrs = @{}
+              foreach ($attr in [regex]::Matches($tag.Value, '(?i)\b([a-z_][a-z0-9_:-]*)\s*=\s*["'']([^"'']*)["'']')) {
+                $attrs[$attr.Groups[1].Value.ToLower()] = [Net.WebUtility]::HtmlDecode($attr.Groups[2].Value)
               }
+              if ($attrs['name']) { $items[$attrs['name']] = $attrs['value'] }
             }
+            return $items
           }
-          function Test-ConfiguredEndpoint([string]$tag,[string]$endpoint,[string]$configuredPort) {
-            if ([string]::IsNullOrWhiteSpace($endpoint)) {
-              Write-Output "$($tag): host_not_configured"
-              return
-            }
-            $port = 3306
-            if ($configuredPort -and (-not [int]::TryParse($configuredPort, [ref]$port) -or $port -lt 1 -or $port -gt 65535)) {
-              Write-Output "$($tag): invalid_configured_port"
-              return
-            }
-            $client = [System.Net.Sockets.TcpClient]::new()
+          function Test-Reader([int]$server,[string]$user,[string]$password,[string]$query) {
+            $stage = 'credential'
             try {
-              $connected = $client.ConnectAsync($endpoint, $port).Wait(5000) -and $client.Connected
-              Write-Output ('{0}: tcp_reachable={1}; port={2}' -f $tag, $connected, $port)
+              if (!$user -or !$password) { throw 'Missing credentials' }
+              $stage = 'login_form'
+              $landing = Invoke-WebRequest -UseBasicParsing -Uri ($origin + 'index.php?server=' + $server) -SessionVariable session -TimeoutSec 20
+              $fields = Get-Inputs $landing.Content
+              if (!$fields.ContainsKey('pma_username') -or !$fields.ContainsKey('pma_password')) { throw 'Unexpected login form' }
+              $reply = @{pma_username=$user; pma_password=$password; server=$server; target='index.php'; lang='ja'; coll='utf8_general_ci'}
+              foreach($name in @('token','set_session')) { if($fields[$name]) { $reply[$name]=$fields[$name] } }
+              $stage = 'login'
+              try {
+               $home = Invoke-WebRequest -UseBasicParsing -Method Post -Uri ($origin + 'index.php') -Body $reply -WebSession $session -MaximumRedirection 0 -TimeoutSec 20
+              } catch {
+               $response = $_.Exception.Response
+               if (!$response -or [int]$response.StatusCode -notin @(301,302,303)) { throw 'Login request failed' }
+               $next = [uri]::new([uri]$origin,$response.Headers['Location'])
+               if ($next.Scheme -ne 'https' -or $next.Host -ne 'log.digicafe.jp' -or !$next.AbsolutePath.StartsWith('/phpMyAdmin/')) { throw 'Unexpected redirect' }
+               $home = Invoke-WebRequest -UseBasicParsing -Uri $next -WebSession $session -TimeoutSec 20
+              }
+              $homeFields = Get-Inputs $home.Content
+              if ($homeFields.ContainsKey('pma_password')) { throw 'Login not accepted' }
+              $token = $homeFields['token']
+              if (!$token -and $home.Content -match '(?i)(?:[?&]|&amp;)token=([a-f0-9]{16,64})') { $token=$Matches[1] }
+              if (!$token -or $token -notmatch '^[a-f0-9]{16,64}$') { throw 'Could not recover session token' }
+              Write-Output "server_$server login=ok"
+              $stage = 'select'
+              if ($query -notmatch '^SELECT ' -or $query.Contains(';')) { throw 'Unexpected query' }
+              $read = @{server=$server;db='digicafe';table='';token=$token;sql_query=$query;show_query='1';pos='0';is_js_confirmed='0';ajax_request='true'}
+              $result=Invoke-WebRequest -UseBasicParsing -Method Post -Uri ($origin+'import.php') -Body $read -WebSession $session -MaximumRedirection 0 -TimeoutSec 25
+              $doc = $result.Content
+              if ($doc.TrimStart().StartsWith('{')) { $doc=($doc|ConvertFrom-Json).message }
+              if ($doc -notmatch '(?is)<th\b[^>]*>.*?dc_read_probe.*?</th>' -or $doc -notmatch '(?is)<td\b[^>]*>\s*[01]\s*</td>') { throw 'Expected SELECT result missing' }
+              Write-Output "server_$server select=ok"
+              return $true
             } catch {
-              Write-Output ('{0}: tcp_reachable=False; port={1}' -f $tag, $port)
-            } finally { $client.Dispose() }
+              Write-Host "server_$server $stage=failed"
+              return $false
+            }
           }
-          Test-ConfiguredEndpoint 'send_log_mysql' $env:SEND_HOST $env:SEND_PORT
-          Test-ConfiguredEndpoint 'mail_detail_mysql' $env:MAIL_HOST $env:MAIL_PORT
+          $opsQuery = "SELECT COUNT(*) AS dc_read_probe FROM (SELECT id, action, send_source, param1, param2, created_at FROM digicafe.log_staff_action ORDER BY id DESC LIMIT 1) x LEFT JOIN (SELECT uid, group_name FROM digicafe.user_data ORDER BY uid DESC LIMIT 1) box ON box.uid=CAST(x.param1 AS UNSIGNED)"
+          $mailQuery = "SELECT COUNT(*) AS dc_read_probe FROM (SELECT MAIL_NO, SOUSHINN_UID, JUSHINN_UID, SOUSHINN_DATE FROM digicafe.mail_data ORDER BY MAIL_NO DESC LIMIT 1) x"
+          $ops = Test-Reader 1 $env:SEND_USER $env:SEND_PASSWORD $opsQuery
+          $mail = Test-Reader 2 $env:MAIL_USER $env:MAIL_PASSWORD $mailQuery
+          foreach ($item in @($ops) + @($mail)) { if ($item -is [string]) { Write-Output $item } }
+          if ($ops[-1] -ne $true -or $mail[-1] -ne $true) { throw 'A read-only login probe failed' }
