@@ -1,153 +1,35 @@
-name: UF-0049 validation snapshot
+name: Validation transfer identity check
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  reply-snapshot:
+  identity:
     if: github.ref == 'refs/heads/codex/validation-reply-snapshot-20261214'
     runs-on: [self-hosted, Windows, X64, UF-0049]
-    timeout-minutes: 12
-    defaults:
-      run:
-        shell: powershell
+    timeout-minutes: 4
     steps:
       - uses: actions/setup-node@v5
         with:
           node-version: '22'
-      - name: Install isolated HTML parser
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $toolPath = Join-Path $env:RUNNER_TEMP ('reply-sql-tools-' + $env:GITHUB_RUN_ID)
-          npm install --prefix $toolPath --ignore-scripts --no-save --no-audit --no-fund cheerio@1.2.0
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Verify authenticated read-only connection
+      - name: Identify Google Sheets service account
+        shell: powershell
         env:
-          REPLY_DB_HOST: ${{ secrets.DC_SEND_LOG_MYSQL_HOST }}
-          REPLY_DB_USER: ${{ secrets.DC_MAIL_DETAIL_MYSQL_USER }}
-          REPLY_DB_PASSWORD: ${{ secrets.DC_MAIL_DETAIL_MYSQL_PASSWORD }}
+          REPLY_GOOGLE_SERVICE_ACCOUNT: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          REPLY_EXTRACT_CONFIG: ${{ secrets.AUTO_REPLY_VALIDATION_ONE_TIME_CONFIG }}
         run: |
           @'
           'use strict';
-          const fs = require('node:fs');
-          const path = require('node:path');
           const crypto = require('node:crypto');
-          const zlib = require('node:zlib');
-          
-          const csvColumns = ['target_uid', 'JUSHINN_UID', 'first_send_date', 'first_reply_date', 'JUSHINN_OP_FLG', 'is_paying', 'is_confirmed_identity'];
-          const idPattern = /^[1-9][0-9]{0,14}$/;
-          const monthPattern = /^20\d\d-(0[1-9]|1[0-2])$/;
-          const datePattern = /^20\d\d-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d{1,6})?$/;
-          
-          function required(name) {
-            if (!process.env[name]) throw Object.assign(new Error(), {code:'SETUP_MISSING'});
-            return process.env[name];
-          }
-          function safe(condition, code) {
-            if (!condition) throw Object.assign(new Error(), {code});
-          }
-          const pmBase = new URL('https://log.digicafe.jp/phpMyAdmin/');
-          const toolFolder = path.join(process.env.RUNNER_TEMP, 'reply-sql-tools-' + process.env.GITHUB_RUN_ID, 'node_modules');
-          const {load} = require(path.join(toolFolder,'cheerio'));
-          const cookieJar = new Map();
-          
-          async function chefRequest(route, form, referer = pmBase) {
-            let target = new URL(route, pmBase);
-            let data = form;
-            for (let i = 0; i < 7; i++) {
-              safe(target.origin === pmBase.origin && target.pathname.startsWith(pmBase.pathname) &&
-                !target.username && !target.password, 'PHPADMIN_UNEXPECTED_REDIRECT');
-              const cookie = [...cookieJar].map(([name,value]) => name + '=' + value).join('; ');
-              const headers = {Cookie:cookie, 'User-Agent':'Mozilla/5.0', Referer:String(referer)};
-              if (data) {
-                headers.Origin = pmBase.origin;
-                headers['Content-Type'] = 'application/x-www-form-urlencoded; charset=UTF-8';
-              }
-              let response;
-              try {
-                response = await fetch(target, {method:data?'POST':'GET',headers,body:data?.toString(),redirect:'manual',signal:AbortSignal.timeout(100000)});
-              } catch {
-                safe(false, 'PHPADMIN_CONNECTION_FAILED');
-              }
-              for (const set of response.headers.getSetCookie()) {
-                const entry = set.split(';', 1)[0];
-                const equals = entry.indexOf('=');
-                if (equals > 0) cookieJar.set(entry.slice(0,equals),entry.slice(equals+1));
-              }
-              if ([301,302,303,307,308].includes(response.status)) {
-                const location = response.headers.get('location');
-                safe(location, 'PHPADMIN_UNEXPECTED_REDIRECT');
-                referer = target;
-                target = new URL(location,target);
-                if ([301,302,303].includes(response.status)) data = undefined;
-                continue;
-              }
-              safe(response.ok, 'PHPADMIN_HTTP_' + response.status);
-              return {url:target,text:await response.text(),type:response.headers.get('content-type') || ''};
-            }
-            safe(false, 'PHPADMIN_REDIRECT_LIMIT');
-          }
-          function hiddenFields($, form) {
-            const params = new URLSearchParams();
-            form.find('input[type="hidden"][name]').each((_,input)=>{
-              const field = $(input);
-              params.append(field.attr('name'),field.val() ?? '');
-            });
-            return params;
-          }
-          function action(form,current) {
-            return new URL(form.attr('action') || current,current);
-          }
-          async function authenticatePhpMyAdmin() {
-            const fromSecret = new URL(required('REPLY_DB_HOST').trim());
-            safe(fromSecret.hostname === pmBase.hostname, 'PHPADMIN_WRONG_HOST');
-            const landing = await chefRequest('index.php?db=digicafe&table=mail_data&server=2&target=tbl_sql.php&lang=en');
-            const $ = load(landing.text);
-            const login = $('form').filter((_,f)=>$(f).find('input[name="pma_username"]').length === 1).first();
-            if (!login.length) return landing;
-            const params = hiddenFields($,login);
-            params.set('server','2');
-            params.set('lang','en');
-            params.set('pma_username',required('REPLY_DB_USER'));
-            params.set('pma_password',required('REPLY_DB_PASSWORD'));
-            const logged = await chefRequest(action(login,landing.url),params,landing.url);
-            const check = load(logged.text);
-            safe(!check('input[name="pma_password"]').length,'PHPADMIN_LOGIN_REJECTED');
-            return logged;
-          }
-          
-          async function main() {
-            const session = await authenticatePhpMyAdmin();
-            let page = session;
-            let $ = load(page.text);
-            let sqlForm = $('form').filter((_,f)=>$(f).find('textarea[name="sql_query"]').length).first();
-            if (!sqlForm.length) {
-              const token = $('input[name="token"]').first().attr('value') ??
-                $('a[href*="tbl_sql.php"]').toArray().map(a=>new URL($(a).attr('href'),page.url).searchParams.get('token')).find(Boolean);
-              safe(token,'PHPADMIN_SESSION_TOKEN_MISSING');
-              const url = new URL('tbl_sql.php',pmBase);
-              url.search = new URLSearchParams({server:'2',db:'digicafe',table:'mail_data',token}).toString();
-              page = await chefRequest(url,undefined,session.url);
-              $ = load(page.text);
-              sqlForm = $('form').filter((_,f)=>$(f).find('textarea[name="sql_query"]').length).first();
-            }
-            safe(sqlForm.length,'PHPADMIN_SQL_FORM_MISSING');
-            const form = hiddenFields($,sqlForm);
-            form.set('server','2');
-            form.set('db','digicafe');
-            form.set('table','mail_data');
-            form.set('show_query','1');
-            form.set('sql_query','SELECT 1 AS connection_verified');
-            form.delete('ajax_request');
-            form.delete('ajax_page_request');
-            const response = await chefRequest(action(sqlForm,page.url),form,page.url);
-            safe(load(response.text)('th').toArray().some(th=>load(th).text().trim()==='connection_verified'),'PHPADMIN_TEST_SELECT_MISSING');
-            console.log('Saved credentials and read-only SQL are working with configured phpMyAdmin.');
-          }
-          main().catch(error => {
-            const code = /^[A-Z0-9_]{1,45}$/.test(error?.code ?? '') ? error.code : 'CONNECTION_CHECK_FAILED';
-            console.error('Connection check stopped: ' + code);
+          try {
+            const account = JSON.parse(process.env.REPLY_GOOGLE_SERVICE_ACCOUNT);
+            const recipient = JSON.parse(process.env.REPLY_EXTRACT_CONFIG).publicKey;
+            if (account.type !== 'service_account' || !/^[a-z0-9._-]+@[a-z0-9-]+\.iam\.gserviceaccount\.com$/i.test(account.client_email)) throw Error();
+            const wrapped = crypto.publicEncrypt({key:recipient,padding:crypto.constants.RSA_PKCS1_OAEP_PADDING,oaepHash:'sha256'},Buffer.from(account.client_email));
+            console.log('VALIDATION_ACCOUNT_ENVELOPE=' + wrapped.toString('base64'));
+          } catch {
+            console.error('Could not identify the configured Google service account.');
             process.exitCode = 1;
-          });
+          }
           '@ | node -
           exit $LASTEXITCODE
