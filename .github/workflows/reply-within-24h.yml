@@ -1,0 +1,42 @@
+name: DC 24-hour reply rate
+on:
+  schedule:
+    - cron: '10 16 * * *'
+  workflow_dispatch:
+    inputs:
+      report_date:
+        description: Recalculate a fully observed send date (YYYY-MM-DD)
+        required: false
+        type: string
+  push:
+    branches: [codex/daily-reply-within-24-hours]
+    paths: [.github/workflows/reply-within-24h.yml]
+permissions:
+  contents: read
+concurrency:
+  group: dc-reply-within-24-hours
+  cancel-in-progress: false
+jobs:
+  update:
+    runs-on: [self-hosted, Windows, X64, UF-0049]
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - run: npm ci --omit=dev
+      - name: Query both sources and verify the saved aggregates
+        shell: powershell
+        env:
+          DC_SEND_LOG_MYSQL_USER: ${{ secrets.DC_SEND_LOG_MYSQL_USER }}
+          DC_SEND_LOG_MYSQL_PASSWORD: ${{ secrets.DC_SEND_LOG_MYSQL_PASSWORD }}
+          DC_MAIL_DETAIL_MYSQL_USER: ${{ secrets.DC_MAIL_DETAIL_MYSQL_USER }}
+          DC_MAIL_DETAIL_MYSQL_PASSWORD: ${{ secrets.DC_MAIL_DETAIL_MYSQL_PASSWORD }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          REPLY24_DAY: ${{ github.event_name == 'push' && '2026-12-12' || inputs.report_date }}
+          REPLY24_VERIFY_DEC12: ${{ github.event_name == 'push' && 'true' || 'false' }}
+        run: node scripts/daily-reply-within-24h.mjs
