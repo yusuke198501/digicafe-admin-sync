@@ -105,5 +105,6 @@ jobs:
           console.log(JSON.stringify(ops));console.log(JSON.stringify(mail));
           if(ops.stage!=='select'||ops.status!=='ok'||mail.stage!=='select'||mail.status!=='ok')process.exitCode=1;
           '@
+          $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
           $script | node --input-type=module -
           exit $LASTEXITCODE
