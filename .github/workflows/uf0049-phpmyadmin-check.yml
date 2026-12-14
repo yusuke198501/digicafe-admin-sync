@@ -10,6 +10,10 @@ jobs:
     runs-on: [self-hosted, Windows, X64, UF-0049]
     timeout-minutes: 4
     steps:
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          package-manager-cache: false
       - name: Authenticate and run a SELECT on each database
         shell: powershell
         env:
@@ -18,63 +22,88 @@ jobs:
           MAIL_USER: ${{ secrets.DC_MAIL_DETAIL_MYSQL_USER }}
           MAIL_PASSWORD: ${{ secrets.DC_MAIL_DETAIL_MYSQL_PASSWORD }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          if ($env:COMPUTERNAME -ne 'UF-0049') { throw 'Unexpected runner' }
-          $origin = 'https://log.digicafe.jp/phpMyAdmin/'
-          function Get-Inputs([string]$html) {
-            $items = @{}
-            foreach ($tag in [regex]::Matches($html, '(?is)<input\b[^>]*>')) {
-              $attrs = @{}
-              foreach ($attr in [regex]::Matches($tag.Value, '(?i)\b([a-z_][a-z0-9_:-]*)\s*=\s*["'']([^"'']*)["'']')) {
-                $attrs[$attr.Groups[1].Value.ToLower()] = [Net.WebUtility]::HtmlDecode($attr.Groups[2].Value)
-              }
-              if ($attrs['name']) { $items[$attrs['name']] = $attrs['value'] }
-            }
-            return $items
+          $script = @'
+          import {hostname} from 'node:os';
+          const base=new URL('https://log.digicafe.jp/phpMyAdmin/');
+          if(hostname().toUpperCase()!=='UF-0049')throw Error('Unexpected runner');
+          const entity=value=>(value??'').replace(/&(?:amp|quot|apos|lt|gt|#39);/gi,m=>({'&amp;':'&','&quot;':'"','&apos;':"'",'&lt;':'<','&gt;':'>','&#39;':"'"})[m.toLowerCase()]??m);
+          function attrs(source){return Object.fromEntries([...source.matchAll(/([a-z_][a-z0-9_:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)].map(m=>[m[1].toLowerCase(),entity(m[2]??m[3])]));}
+          function usePath(value,current=base){
+           const url=new URL(value,current);
+           if(url.origin!==base.origin||!url.pathname.startsWith(base.pathname))throw Error('redirect_outside_phpmyadmin');
+           return url;
           }
-          function Test-Reader([int]$server,[string]$user,[string]$password,[string]$query) {
-            $stage = 'credential'
-            try {
-              if (!$user -or !$password) { throw 'Missing credentials' }
-              $stage = 'login_form'
-              $landing = Invoke-WebRequest -UseBasicParsing -Uri ($origin + 'index.php?server=' + $server) -SessionVariable session -TimeoutSec 20
-              $fields = Get-Inputs $landing.Content
-              if (!$fields.ContainsKey('pma_username') -or !$fields.ContainsKey('pma_password')) { throw 'Unexpected login form' }
-              $reply = @{pma_username=$user; pma_password=$password; server=$server; target='index.php'; lang='ja'; coll='utf8_general_ci'}
-              foreach($name in @('token','set_session')) { if($fields[$name]) { $reply[$name]=$fields[$name] } }
-              $stage = 'login'
-              try {
-               $home = Invoke-WebRequest -UseBasicParsing -Method Post -Uri ($origin + 'index.php') -Body $reply -WebSession $session -MaximumRedirection 0 -TimeoutSec 20
-              } catch {
-               $response = $_.Exception.Response
-               if (!$response -or [int]$response.StatusCode -notin @(301,302,303)) { throw 'Login request failed' }
-               $next = [uri]::new([uri]$origin,$response.Headers['Location'])
-               if ($next.Scheme -ne 'https' -or $next.Host -ne 'log.digicafe.jp' -or !$next.AbsolutePath.StartsWith('/phpMyAdmin/')) { throw 'Unexpected redirect' }
-               $home = Invoke-WebRequest -UseBasicParsing -Uri $next -WebSession $session -TimeoutSec 20
-              }
-              $homeFields = Get-Inputs $home.Content
-              if ($homeFields.ContainsKey('pma_password')) { throw 'Login not accepted' }
-              $token = $homeFields['token']
-              if (!$token -and $home.Content -match '(?i)(?:[?&]|&amp;)token=([a-f0-9]{16,64})') { $token=$Matches[1] }
-              if (!$token -or $token -notmatch '^[a-f0-9]{16,64}$') { throw 'Could not recover session token' }
-              Write-Output "server_$server login=ok"
-              $stage = 'select'
-              if ($query -notmatch '^SELECT ' -or $query.Contains(';')) { throw 'Unexpected query' }
-              $read = @{server=$server;db='digicafe';table='';token=$token;sql_query=$query;show_query='1';pos='0';is_js_confirmed='0';ajax_request='true'}
-              $result=Invoke-WebRequest -UseBasicParsing -Method Post -Uri ($origin+'import.php') -Body $read -WebSession $session -MaximumRedirection 0 -TimeoutSec 25
-              $doc = $result.Content
-              if ($doc.TrimStart().StartsWith('{')) { $doc=($doc|ConvertFrom-Json).message }
-              if ($doc -notmatch '(?is)<th\b[^>]*>.*?dc_read_probe.*?</th>' -or $doc -notmatch '(?is)<td\b[^>]*>\s*[01]\s*</td>') { throw 'Expected SELECT result missing' }
-              Write-Output "server_$server select=ok"
-              return $true
-            } catch {
-              Write-Host "server_$server $stage=failed"
-              return $false
+          function connection(){
+           const jar=new Map();
+           return async function visit(path,form){
+            let url=usePath(path);
+            for(let h=0;h<5;h++){
+             const headers={Cookie:[...jar].map(([k,v])=>k+'='+v).join('; ')};
+             const body=form?new URLSearchParams(form):undefined;
+             const response=await fetch(url,{method:form?'POST':'GET',headers,body,redirect:'manual',signal:AbortSignal.timeout(25000)});
+             for(const item of response.headers.getSetCookie()){
+              const part=item.split(';',1)[0];const equals=part.indexOf('=');
+              if(equals>0)jar.set(part.slice(0,equals),part.slice(equals+1));
+             }
+             if([301,302,303].includes(response.status)&&response.headers.get('location')){
+              await response.body?.cancel();
+              url=usePath(response.headers.get('location'),url);form=undefined;continue;
+             }
+             return {url,status:response.status,html:await response.text()};
             }
+            throw Error('too_many_redirects');
+           };
           }
-          $opsQuery = "SELECT COUNT(*) AS dc_read_probe FROM (SELECT id, action, send_source, param1, param2, created_at FROM digicafe.log_staff_action ORDER BY id DESC LIMIT 1) x LEFT JOIN (SELECT uid, group_name FROM digicafe.user_data ORDER BY uid DESC LIMIT 1) box ON box.uid=CAST(x.param1 AS UNSIGNED)"
-          $mailQuery = "SELECT COUNT(*) AS dc_read_probe FROM (SELECT MAIL_NO, SOUSHINN_UID, JUSHINN_UID, SOUSHINN_DATE FROM digicafe.mail_data ORDER BY MAIL_NO DESC LIMIT 1) x"
-          $ops = Test-Reader 1 $env:SEND_USER $env:SEND_PASSWORD $opsQuery
-          $mail = Test-Reader 2 $env:MAIL_USER $env:MAIL_PASSWORD $mailQuery
-          foreach ($item in @($ops) + @($mail)) { if ($item -is [string]) { Write-Output $item } }
-          if ($ops[-1] -ne $true -or $mail[-1] -ne $true) { throw 'A read-only login probe failed' }
+          function loginForm(html){
+           const form=[...html.matchAll(/<form\b([^>]*)>([\s\S]*?)<\/form>/gi)].find(m=>/name\s*=\s*["']pma_username["']/i.test(m[2]));
+           if(!form)return null;
+           const fields={};
+           for(const tag of form[2].matchAll(/<input\b[^>]*>/gi)){
+            const a=attrs(tag[0]);if(a.name&&a.type==='hidden')fields[a.name]=a.value??'';
+           }
+           return {path:attrs(form[1]).action||'index.php',fields};
+          }
+          function responseCode(html){
+           if(/Access denied for user|アクセスが拒否され|1045\b/i.test(html))return 'mysql_access_denied';
+           if(/Cannot log in to the MySQL server|MySQL サーバにログインできません|MySQL サーバーにログインできません/i.test(html))return 'mysql_login_refused';
+           if(/Cookies must be enabled|Cookie.*有効|cookie.*not enabled/i.test(html))return 'cookie_session_error';
+           if(/1440 秒|logged out due to inactivity/i.test(html))return 'session_expired';
+           if(/token mismatch|invalid token|不正なトークン/i.test(html))return 'csrf_error';
+           return 'login_form_returned';
+          }
+          function tokenFrom(page){
+           return page.url.searchParams.get('token')??page.html.match(/(?:[?&]|&amp;)token=([a-f0-9]{16,64})/i)?.[1]
+            ??page.html.match(/name=["']token["'][^>]*value=["']([a-f0-9]{16,64})["']/i)?.[1];
+          }
+          async function test(server,user,password,sql){
+           let stage='credential';
+           try{
+            if(!user||!password)return {server,stage,status:'missing_configuration'};
+            const visit=connection();
+            stage='show_login';
+            const start=await visit('index.php?server='+server);
+            const form=loginForm(start.html);
+            if(!form)return {server,stage,status:'login_form_missing',http:start.status};
+            stage='login';
+            const page=await visit(usePath(form.path,start.url),{...form.fields,server,pma_username:user,pma_password:password});
+            if(loginForm(page.html))return {server,stage,status:responseCode(page.html),http:page.status};
+            const token=tokenFrom(page);
+            if(!token||!/^[a-f0-9]{16,64}$/i.test(token))return {server,stage,status:'session_not_confirmed',http:page.status};
+            console.log(JSON.stringify({server,stage,status:'ok'}));
+            stage='select';
+            if(!sql.startsWith('SELECT ')||sql.includes(';'))throw Error('query_not_read_only');
+            const result=await visit('import.php',{server,token,db:'digicafe',table:'',sql_query:sql,pos:'0',show_query:'1',is_js_confirmed:'0',ajax_request:'true'});
+            let body=result.html;if(body.trimStart().startsWith('{')){const json=JSON.parse(body);body=json.message??'';}
+            if(!/<th\b[^>]*>[\s\S]*?dc_read_probe[\s\S]*?<\/th>/i.test(body)||!/<td\b[^>]*>\s*[01]\s*<\/td>/i.test(body)){
+             return {server,stage,status:loginForm(body)?responseCode(body):'result_not_confirmed',http:result.status};
+            }
+            return {server,stage,status:'ok'};
+           }catch(error){return {server,stage,status:error.name==='TimeoutError'?'timeout':'request_failed'};}
+          }
+          const ops=await test(1,process.env.SEND_USER,process.env.SEND_PASSWORD,'SELECT COUNT(*) AS dc_read_probe FROM (SELECT id,action,send_source,param1,param2,created_at FROM digicafe.log_staff_action ORDER BY id DESC LIMIT 1) x LEFT JOIN (SELECT uid,group_name FROM digicafe.user_data ORDER BY uid DESC LIMIT 1) g ON g.uid=CAST(x.param1 AS UNSIGNED)');
+          const mail=await test(2,process.env.MAIL_USER,process.env.MAIL_PASSWORD,'SELECT COUNT(*) AS dc_read_probe FROM (SELECT MAIL_NO,SOUSHINN_UID,JUSHINN_UID,SOUSHINN_DATE FROM digicafe.mail_data ORDER BY MAIL_NO DESC LIMIT 1) x');
+          console.log(JSON.stringify(ops));console.log(JSON.stringify(mail));
+          if(ops.stage!=='select'||ops.status!=='ok'||mail.stage!=='select'||mail.status!=='ok')process.exitCode=1;
+          '@
+          $script | node --input-type=module -
+          exit $LASTEXITCODE
