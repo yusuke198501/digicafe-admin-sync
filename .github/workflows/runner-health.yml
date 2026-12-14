@@ -15,18 +15,17 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: '22'
-      - name: Install isolated database client
+      - name: Install isolated HTML parser
         run: |
           $ErrorActionPreference = 'Stop'
           $toolPath = Join-Path $env:RUNNER_TEMP ('reply-sql-tools-' + $env:GITHUB_RUN_ID)
-          npm install --prefix $toolPath --ignore-scripts --no-save --no-audit --no-fund mysql2@3.26.6
+          npm install --prefix $toolPath --ignore-scripts --no-save --no-audit --no-fund cheerio@1.2.0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Query and encrypt results
+      - name: Verify authenticated read-only connection
         env:
           REPLY_DB_HOST: ${{ secrets.DC_SEND_LOG_MYSQL_HOST }}
           REPLY_DB_USER: ${{ secrets.DC_MAIL_DETAIL_MYSQL_USER }}
           REPLY_DB_PASSWORD: ${{ secrets.DC_MAIL_DETAIL_MYSQL_PASSWORD }}
-          REPLY_EXTRACT_CONFIG: ${{ secrets.AUTO_REPLY_VALIDATION_ONE_TIME_CONFIG }}
         run: |
           @'
           'use strict';
@@ -34,7 +33,6 @@ jobs:
           const path = require('node:path');
           const crypto = require('node:crypto');
           const zlib = require('node:zlib');
-          const mysql = require(path.join(process.env.RUNNER_TEMP, 'reply-sql-tools-' + process.env.GITHUB_RUN_ID, 'node_modules', 'mysql2', 'promise'));
           
           const csvColumns = ['target_uid', 'JUSHINN_UID', 'first_send_date', 'first_reply_date', 'JUSHINN_OP_FLG', 'is_paying', 'is_confirmed_identity'];
           const idPattern = /^[1-9][0-9]{0,14}$/;
@@ -48,109 +46,108 @@ jobs:
           function safe(condition, code) {
             if (!condition) throw Object.assign(new Error(), {code});
           }
-          function makeOptions() {
-            const address = required('REPLY_DB_HOST').trim();
-            const explicitScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(address);
-            const endpoint = new URL(explicitScheme ? address : 'mysql://' + address);
-            safe(!endpoint.username && !endpoint.password, 'ENDPOINT_HAS_USERINFO');
-            if (['http:', 'https:'].includes(endpoint.protocol)) {
-              safe(endpoint.hostname === 'log.digicafe.jp', 'ENDPOINT_WEB_OTHER');
-              safe(false, 'ENDPOINT_WEB_PHPADMIN');
-            }
-            safe(['mysql:', 'mariadb:', 'tcp:', 'mysqls:'].includes(endpoint.protocol), 'ENDPOINT_SCHEME');
-            safe(['', '/', '/digicafe'].includes(endpoint.pathname), 'ENDPOINT_PATH');
-            safe(!endpoint.search && !endpoint.hash, 'ENDPOINT_PARAMETERS');
-            return {
-              host: endpoint.hostname,
-              port: Number(endpoint.port || 3306),
-              database: 'digicafe',
-              user: required('REPLY_DB_USER'),
-              password: required('REPLY_DB_PASSWORD'),
-              dateStrings:true,
-              supportBigNumbers:true,
-              bigNumberStrings:true,
-              connectTimeout:12000,
-              ...(endpoint.protocol === 'mysqls:' ? {ssl:{minVersion:'TLSv1.2'}} : {})
-            };
-          }
-          function recordLine(row, asOf) {
-            const values = csvColumns.map(name => row[name] === null ? 'NULL' : String(row[name]));
-            const [from, to, sent, reply, state, paid, confirmed] = values;
-            safe(idPattern.test(from) && idPattern.test(to) && datePattern.test(sent) && sent < asOf, 'INVALID_RECORD');
-            safe(reply === 'NULL' || (datePattern.test(reply) && reply > sent && reply < asOf), 'INVALID_REPLY');
-            safe(/^[0-3]$/.test(state) && /^(?:[01]|NULL)$/.test(paid) && /^(?:[01]|NULL)$/.test(confirmed), 'INVALID_FLAGS');
-            return values.join(',');
-          }
-          function seal(payload, publicKey, outputPath) {
-            const key = crypto.randomBytes(32);
-            const iv = crypto.randomBytes(12);
-            const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-            const encrypted = Buffer.concat([cipher.update(zlib.gzipSync(JSON.stringify(payload))), cipher.final()]);
-            const encryptedKey = crypto.publicEncrypt({key:publicKey, padding:crypto.constants.RSA_PKCS1_OAEP_PADDING, oaepHash:'sha256'}, key);
-            const envelope = {version:1, key:encryptedKey.toString('base64'), iv:iv.toString('base64'), tag:cipher.getAuthTag().toString('base64'), ciphertext:encrypted.toString('base64')};
-            fs.writeFileSync(outputPath, JSON.stringify(envelope), {flag:'wx'});
-          }
-          async function main() {
-            const config = JSON.parse(required('REPLY_EXTRACT_CONFIG'));
-            const ids = Array.isArray(config.ids) ? [...new Set(config.ids.map(String))] : [];
-            safe(ids.length > 0 && ids.length <= 400 && ids.every(id => idPattern.test(id)), 'INVALID_FILTER');
-            safe([config.close,config.active].every(month => monthPattern.test(month)), 'INVALID_PERIOD');
-            safe(crypto.createPublicKey(config.publicKey).asymmetricKeyDetails?.modulusLength >= 3072, 'INVALID_TRANSFER_KEY');
-            const connection = await mysql.createConnection(makeOptions());
-            try {
-              const [[clock]] = await connection.query("SELECT DATE_FORMAT(UTC_TIMESTAMP() + INTERVAL 9 HOUR,'%Y-%m-%d %H:%i:%s') AS as_of");
-              const asOf = clock.as_of;
-              safe(datePattern.test(asOf) && asOf.startsWith(config.active + '-'), 'UNEXPECTED_DATABASE_DATE');
-              const placeholders = ids.map(() => '?').join(',');
-              const sql = [
-                "SELECT fs.data_month, fs.target_uid, fs.JUSHINN_UID, fs.first_send_date,",
-                " (SELECT MIN(a.SOUSHINN_DATE) FROM mail_data a",
-                "   WHERE a.SOUSHINN_UID = fs.JUSHINN_UID AND a.JUSHINN_UID = fs.target_uid",
-                "     AND a.SOUSHINN_DATE > fs.first_send_date AND a.SOUSHINN_DATE < ?) AS first_reply_date,",
-                " m.JUSHINN_OP_FLG, u.is_paying, u.is_confirmed_identity",
-                "FROM (SELECT DATE_FORMAT(SOUSHINN_DATE,'%Y-%m') AS data_month,",
-                " SOUSHINN_UID AS target_uid, JUSHINN_UID, MIN(SOUSHINN_DATE) AS first_send_date",
-                " FROM mail_data WHERE SOUSHINN_UID IN (" + placeholders + ")",
-                " AND SOUSHINN_DATE >= ? AND SOUSHINN_DATE < ?",
-                " GROUP BY DATE_FORMAT(SOUSHINN_DATE,'%Y-%m'), SOUSHINN_UID, JUSHINN_UID) fs",
-                "JOIN mail_data m ON m.SOUSHINN_UID = fs.target_uid AND m.JUSHINN_UID = fs.JUSHINN_UID",
-                " AND m.SOUSHINN_DATE = fs.first_send_date",
-                "LEFT JOIN user_data u ON u.uid = fs.JUSHINN_UID",
-                "ORDER BY fs.data_month, fs.target_uid, fs.first_send_date"
-              ].join('\n');
-              const rowsByMonth = new Map([config.close, config.active].map(month => [month, {lines:[csvColumns.join(',')], pairs:new Set(), replies:0}]));
-              const [rows] = await connection.execute(sql, [asOf,...ids,config.close + '-01 00:00:00',asOf]);
-              const allowedIds = new Set(ids);
-              for (const row of rows) {
-                const group = rowsByMonth.get(row.data_month);
-                safe(group && allowedIds.has(String(row.target_uid)) && row.first_send_date.startsWith(row.data_month + '-'), 'UNEXPECTED_MONTH');
-                const pair = row.target_uid + '/' + row.JUSHINN_UID;
-                safe(!group.pairs.has(pair), 'DUPLICATE_DATABASE_PAIR');
-                group.pairs.add(pair);
-                group.lines.push(recordLine(row, asOf));
-                if (row.first_reply_date !== null) group.replies++;
+          const pmBase = new URL('https://log.digicafe.jp/phpMyAdmin/');
+          const toolFolder = path.join(process.env.RUNNER_TEMP, 'reply-sql-tools-' + process.env.GITHUB_RUN_ID, 'node_modules');
+          const {load} = require(path.join(toolFolder,'cheerio'));
+          const cookieJar = new Map();
+          
+          async function chefRequest(route, form, referer = pmBase) {
+            let target = new URL(route, pmBase);
+            let data = form;
+            for (let i = 0; i < 7; i++) {
+              safe(target.origin === pmBase.origin && target.pathname.startsWith(pmBase.pathname) &&
+                !target.username && !target.password, 'PHPADMIN_UNEXPECTED_REDIRECT');
+              const cookie = [...cookieJar].map(([name,value]) => name + '=' + value).join('; ');
+              const headers = {Cookie:cookie, 'User-Agent':'Mozilla/5.0', Referer:String(referer)};
+              if (data) {
+                headers.Origin = pmBase.origin;
+                headers['Content-Type'] = 'application/x-www-form-urlencoded; charset=UTF-8';
               }
-              safe(rowsByMonth.get(config.close).pairs.size > 0 && rowsByMonth.get(config.active).pairs.size > 0, 'INCOMPLETE_EXPORT');
-              const batches = Object.fromEntries([...rowsByMonth].map(([month, group]) => [
-                month,{rows:group.pairs.size,replies:group.replies,csv:group.lines.join('\n')}
-              ]));
-              seal({asOf,batches},config.publicKey,path.join(process.env.RUNNER_TEMP,'reply-snapshot-' + process.env.GITHUB_RUN_ID + '.enc.json'));
-              console.log('Read-only extraction completed. Authenticated encrypted transfer prepared.');
-            } finally {
-              await connection.end();
+              let response;
+              try {
+                response = await fetch(target, {method:data?'POST':'GET',headers,body:data?.toString(),redirect:'manual',signal:AbortSignal.timeout(100000)});
+              } catch {
+                safe(false, 'PHPADMIN_CONNECTION_FAILED');
+              }
+              for (const set of response.headers.getSetCookie()) {
+                const entry = set.split(';', 1)[0];
+                const equals = entry.indexOf('=');
+                if (equals > 0) cookieJar.set(entry.slice(0,equals),entry.slice(equals+1));
+              }
+              if ([301,302,303,307,308].includes(response.status)) {
+                const location = response.headers.get('location');
+                safe(location, 'PHPADMIN_UNEXPECTED_REDIRECT');
+                referer = target;
+                target = new URL(location,target);
+                if ([301,302,303].includes(response.status)) data = undefined;
+                continue;
+              }
+              safe(response.ok, 'PHPADMIN_HTTP_' + response.status);
+              return {url:target,text:await response.text(),type:response.headers.get('content-type') || ''};
             }
+            safe(false, 'PHPADMIN_REDIRECT_LIMIT');
+          }
+          function hiddenFields($, form) {
+            const params = new URLSearchParams();
+            form.find('input[type="hidden"][name]').each((_,input)=>{
+              const field = $(input);
+              params.append(field.attr('name'),field.val() ?? '');
+            });
+            return params;
+          }
+          function action(form,current) {
+            return new URL(form.attr('action') || current,current);
+          }
+          async function authenticatePhpMyAdmin() {
+            const fromSecret = new URL(required('REPLY_DB_HOST').trim());
+            safe(fromSecret.hostname === pmBase.hostname, 'PHPADMIN_WRONG_HOST');
+            const landing = await chefRequest('index.php?db=digicafe&table=mail_data&server=2&target=tbl_sql.php&lang=en');
+            const $ = load(landing.text);
+            const login = $('form').filter((_,f)=>$(f).find('input[name="pma_username"]').length === 1).first();
+            if (!login.length) return landing;
+            const params = hiddenFields($,login);
+            params.set('server','2');
+            params.set('lang','en');
+            params.set('pma_username',required('REPLY_DB_USER'));
+            params.set('pma_password',required('REPLY_DB_PASSWORD'));
+            const logged = await chefRequest(action(login,landing.url),params,landing.url);
+            const check = load(logged.text);
+            safe(!check('input[name="pma_password"]').length,'PHPADMIN_LOGIN_REJECTED');
+            return logged;
+          }
+          
+          async function main() {
+            const session = await authenticatePhpMyAdmin();
+            let page = session;
+            let $ = load(page.text);
+            let sqlForm = $('form').filter((_,f)=>$(f).find('textarea[name="sql_query"]').length).first();
+            if (!sqlForm.length) {
+              const token = $('input[name="token"]').first().attr('value') ??
+                $('a[href*="tbl_sql.php"]').toArray().map(a=>new URL($(a).attr('href'),page.url).searchParams.get('token')).find(Boolean);
+              safe(token,'PHPADMIN_SESSION_TOKEN_MISSING');
+              const url = new URL('tbl_sql.php',pmBase);
+              url.search = new URLSearchParams({server:'2',db:'digicafe',table:'mail_data',token}).toString();
+              page = await chefRequest(url,undefined,session.url);
+              $ = load(page.text);
+              sqlForm = $('form').filter((_,f)=>$(f).find('textarea[name="sql_query"]').length).first();
+            }
+            safe(sqlForm.length,'PHPADMIN_SQL_FORM_MISSING');
+            const form = hiddenFields($,sqlForm);
+            form.set('server','2');
+            form.set('db','digicafe');
+            form.set('table','mail_data');
+            form.set('show_query','1');
+            form.set('sql_query','SELECT 1 AS connection_verified');
+            form.delete('ajax_request');
+            form.delete('ajax_page_request');
+            const response = await chefRequest(action(sqlForm,page.url),form,page.url);
+            safe(load(response.text)('th').toArray().some(th=>load(th).text().trim()==='connection_verified'),'PHPADMIN_TEST_SELECT_MISSING');
+            console.log('Saved credentials and read-only SQL are working with configured phpMyAdmin.');
           }
           main().catch(error => {
-            const code = /^[A-Z0-9_]{1,45}$/.test(error?.code ?? '') ? error.code : 'EXTRACTION_FAILED';
-            console.error('Read-only extraction stopped: ' + code);
+            const code = /^[A-Z0-9_]{1,45}$/.test(error?.code ?? '') ? error.code : 'CONNECTION_CHECK_FAILED';
+            console.error('Connection check stopped: ' + code);
             process.exitCode = 1;
           });
           '@ | node -
           exit $LASTEXITCODE
-      - name: Transfer encrypted results
-        uses: actions/upload-artifact@v4
-        with:
-          name: validation-snapshot-encrypted
-          path: ${{ runner.temp }}/reply-snapshot-${{ github.run_id }}.enc.json
-          if-no-files-found: error
-          retention-days: 1
