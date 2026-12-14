@@ -1,0 +1,55 @@
+name: UF-0049 phpMyAdmin connectivity check
+on:
+  push:
+    branches: [codex/uf0049-phpmyadmin-connectivity]
+    paths: [.github/workflows/uf0049-phpmyadmin-check.yml]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: [self-hosted, Windows, X64, UF-0049]
+    timeout-minutes: 3
+    steps:
+      - name: Check approved phpMyAdmin URL and configured database hosts
+        shell: powershell
+        env:
+          SEND_HOST: ${{ secrets.DC_SEND_LOG_MYSQL_HOST }}
+          SEND_PORT: ${{ secrets.DC_SEND_LOG_MYSQL_PORT }}
+          MAIL_HOST: ${{ secrets.DC_MAIL_DETAIL_MYSQL_HOST }}
+          MAIL_PORT: ${{ secrets.DC_MAIL_DETAIL_MYSQL_PORT }}
+        run: |
+          if ($env:COMPUTERNAME -ne 'UF-0049') { throw 'Wrong runner' }
+          Write-Output 'runner=UF-0049'
+          foreach ($server in 1,2) {
+            try {
+              $result = Invoke-WebRequest -UseBasicParsing -Uri "https://log.digicafe.jp/phpMyAdmin/index.php?server=$server" -MaximumRedirection 0 -TimeoutSec 15 -ErrorAction Stop
+              $form = $result.Content -match 'pma_username' -and $result.Content -match 'pma_password'
+              Write-Output ('phpmyadmin_server_{0}: HTTP {1}; login_form={2}' -f $server, [int]$result.StatusCode, $form)
+            } catch {
+              if ($_.Exception.Response) {
+                Write-Output ('phpmyadmin_server_{0}: HTTP {1}' -f $server, [int]$_.Exception.Response.StatusCode)
+              } else {
+                Write-Output ('phpmyadmin_server_{0}: connection_failed' -f $server)
+              }
+            }
+          }
+          function Test-ConfiguredEndpoint([string]$tag,[string]$endpoint,[string]$configuredPort) {
+            if ([string]::IsNullOrWhiteSpace($endpoint)) {
+              Write-Output "$($tag): host_not_configured"
+              return
+            }
+            $port = 3306
+            if ($configuredPort -and (-not [int]::TryParse($configuredPort, [ref]$port) -or $port -lt 1 -or $port -gt 65535)) {
+              Write-Output "$($tag): invalid_configured_port"
+              return
+            }
+            $client = [System.Net.Sockets.TcpClient]::new()
+            try {
+              $connected = $client.ConnectAsync($endpoint, $port).Wait(5000) -and $client.Connected
+              Write-Output ('{0}: tcp_reachable={1}; port={2}' -f $tag, $connected, $port)
+            } catch {
+              Write-Output ('{0}: tcp_reachable=False; port={1}' -f $tag, $port)
+            } finally { $client.Dispose() }
+          }
+          Test-ConfiguredEndpoint 'send_log_mysql' $env:SEND_HOST $env:SEND_PORT
+          Test-ConfiguredEndpoint 'mail_detail_mysql' $env:MAIL_HOST $env:MAIL_PORT
