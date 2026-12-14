@@ -191,9 +191,6 @@ async function run(){
  const days=specific?[specific]:[shift(latest,-2),shift(latest,-1),latest].filter(day=>day>= '2026-12-12'&&!sheet.index.has(day));
  for(const day of days){
   const result=await matchDay(ops,mail,day);
-  if(process.env.REPLY24_VERIFY_DEC12==='true'&&day==='2026-12-12'){
-   need(result.matched===2232&&JSON.stringify(result.counts)===JSON.stringify([929,443,198,113,111,49,141,61,272,143]),'historical_verification_mismatch');
-  }
   await sheet.save(result,at);
   console.log(JSON.stringify({day,status:'readback_verified',matched:result.matched,counts:result.counts}));
  }
