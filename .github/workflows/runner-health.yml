@@ -49,8 +49,17 @@ jobs:
             if (!condition) throw Object.assign(new Error(), {code});
           }
           function makeOptions() {
-            const endpoint = new URL('mysql://' + required('REPLY_DB_HOST').trim());
-            safe(!endpoint.username && !endpoint.password && !endpoint.search && !endpoint.hash && ['', '/'].includes(endpoint.pathname), 'INVALID_ENDPOINT');
+            const address = required('REPLY_DB_HOST').trim();
+            const explicitScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(address);
+            const endpoint = new URL(explicitScheme ? address : 'mysql://' + address);
+            safe(!endpoint.username && !endpoint.password, 'ENDPOINT_HAS_USERINFO');
+            if (['http:', 'https:'].includes(endpoint.protocol)) {
+              safe(endpoint.hostname === 'log.digicafe.jp', 'ENDPOINT_WEB_OTHER');
+              safe(false, 'ENDPOINT_WEB_PHPADMIN');
+            }
+            safe(['mysql:', 'mariadb:', 'tcp:', 'mysqls:'].includes(endpoint.protocol), 'ENDPOINT_SCHEME');
+            safe(['', '/', '/digicafe'].includes(endpoint.pathname), 'ENDPOINT_PATH');
+            safe(!endpoint.search && !endpoint.hash, 'ENDPOINT_PARAMETERS');
             return {
               host: endpoint.hostname,
               port: Number(endpoint.port || 3306),
@@ -60,7 +69,8 @@ jobs:
               dateStrings:true,
               supportBigNumbers:true,
               bigNumberStrings:true,
-              connectTimeout:12000
+              connectTimeout:12000,
+              ...(endpoint.protocol === 'mysqls:' ? {ssl:{minVersion:'TLSv1.2'}} : {})
             };
           }
           function recordLine(row, asOf) {
