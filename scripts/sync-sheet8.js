@@ -26,7 +26,8 @@ import { parseGrossSales,parseMalePointActivity,parsePaidMaleAllUsagePt,parsePai
 import { fetchPaymentPoints } from './payment-points.js';
 import { enablePointActivityColumns, enablePointBalanceColumns, storePaidSpending } from './point-activity-columns.mjs';
 import { parseMalePointBalance } from './male-point-balance.mjs';
-import {parseReceiveHours,parseReplyHours,prepareReceiveHours,recordReceiveHours} from './receive-hours.mjs';
+import {isReceiveRecoveryTime,parseReceiveHours,parseReplyHours,prepareReceiveHours,
+  receiveReportUrl,recordReceiveHours,repairReceiveHours,withReceiveQuotaRetry} from './receive-hours.mjs';
 import {collectDailyPoints,pointHistoryDates,pointReportUrl,saveDailyPoints} from './daily-point-spending.mjs';
 import {grossSalesHeader,saveGrossSales} from './gross-sales-snapshot.mjs';
 import { hourlyVoluntaryLeaves, fetchVoluntaryLeaves } from './voluntary-leaves.js';
@@ -499,10 +500,23 @@ async function main() {
   }
   const mailUrl = new URL('mailnum_uf', BASE);
   mailUrl.search = new URLSearchParams({sex:'1',sort:'times',mail_start:date,mail_end:date,created_at_start:date,created_at_end:date,folder_rcv_source:'point',account_scope:'all',sum:'集計'});
+  const retryReceive=operation=>withReceiveQuotaRetry(operation,{deadline:start.getTime()+285000});
+  const recoverReceive=async()=>{
+    let pool;
+    const result=await repairReceiveHours({
+      sheets,spreadsheetId,metadata:metadata.data.sheets,timestamp:actualTimestamp,retry:retryReceive,
+      fetchReport:day=>{
+        pool??=createPartnerReportPool({account:required('LOG_ACCOUNT'),password:required('LOG_PASSWORD'),deadline:start.getTime()+210000});
+        return pool.get(receiveReportUrl(mailUrl,day));
+      },
+    });
+    console.log(JSON.stringify({receiveHoursRecovery:result}));
+  };
+  if(process.env.RECEIVE_HISTORY_DAYS==='missing'){await recoverReceive();return;}
   if(process.env.RECEIVE_HISTORY_DAYS){
     const input=process.env.RECEIVE_HISTORY_DAYS;
     const pool=createPartnerReportPool({account:required('LOG_ACCOUNT'),password:required('LOG_PASSWORD'),deadline:start.getTime()+255000});
-    const destination=await prepareReceiveHours(sheets,spreadsheetId,metadata.data.sheets);
+    const destination=await retryReceive(()=>prepareReceiveHours(sheets,spreadsheetId,metadata.data.sheets));
     const today=actualTimestamp.slice(0,10);
     const dateRange=input.match(/^(\d{4}-\d\d-\d\d):(\d{4}-\d\d-\d\d)$/);
     const days=Number(input);
@@ -522,9 +536,7 @@ async function main() {
     }
     const tasks=dates.map(day=>({day,throughHour:day===today?Number(actualTimestamp.slice(11,13)):24})).filter(x=>x.throughHour>0);
     const fetched=await Promise.allSettled(tasks.map(async ({day,throughHour})=>{
-      const request=new URL(mailUrl);
-      for(const field of ['mail_start','mail_end','created_at_start','created_at_end'])request.searchParams.set(field,day);
-      const html=await pool.get(request.href);
+      const html=await pool.get(receiveReportUrl(mailUrl,day));
       const hours=parseReceiveHours(html,day,throughHour);
       const replies=parseReplyHours(html,throughHour);
       if(dateRange&&[hours,replies].some(series=>series.some(row=>!row||row.includes(null))))
@@ -536,7 +548,7 @@ async function main() {
       try{
         const result=fetched[i];
         if(result.status==='rejected')throw result.reason;
-        await recordReceiveHours(sheets,spreadsheetId,destination,day,day===today?actualTimestamp:day+' 23:59:59',result.value.hours,result.value.replies);
+        await retryReceive(()=>recordReceiveHours(sheets,spreadsheetId,destination,day,day===today?actualTimestamp:day+' 23:59:59',result.value.hours,result.value.replies));
         saved++;
       }catch(error){console.warn(`WARNING: ${day}の受信集計を記録できませんでした。${error.message}`);}
     }
@@ -565,9 +577,16 @@ async function main() {
   const plan=collectionPlan(timestamp,timestamps,{finalSnapshot,force:process.env.FORCE_FULL_COLLECTION==='true'});
   if(plan.recovery) console.log(`::warning::Snapshot recovery: last saved ${plan.previous??'none'}; saving actual current time ${timestamp}.`);
   if (!plan.full) {
-    await recordGa4Snapshot(sheets,spreadsheetId,timestamp,await fetchGa4Realtime());
-    await refreshGa4Chart(sheets,spreadsheetId);
-    console.log('GA4-only collection complete; normal metrics run every 30 minutes.');
+    try{
+      await recordGa4Snapshot(sheets,spreadsheetId,timestamp,await fetchGa4Realtime());
+      await refreshGa4Chart(sheets,spreadsheetId);
+      console.log('GA4-only collection complete; normal metrics run every 30 minutes.');
+    }finally{
+      if(isReceiveRecoveryTime(actualTimestamp)){
+        try{await recoverReceive();}
+        catch(error){console.warn('WARNING: 時間帯別受信の補完は次の実行で再試行します。 '+safeFetchFailure(error));}
+      }
+    }
     return;
   }
   const gridWidth=metadata.data.sheets.find(s=>s.properties?.sheetId===1467610996).properties.gridProperties.columnCount;
@@ -828,8 +847,10 @@ async function main() {
       let replies=null;
       try{replies=parseReplyHours(html,throughHour);}
       catch(error){console.warn(`WARNING: 時間帯別返信を取得できませんでした。${error.message}`);}
-      const destination=await prepareReceiveHours(sheets,spreadsheetId,metadata.data.sheets);
-      await recordReceiveHours(sheets,spreadsheetId,destination,date,timestamp,hours,replies);
+      await retryReceive(async()=>{
+        const destination=await prepareReceiveHours(sheets,spreadsheetId,metadata.data.sheets);
+        await recordReceiveHours(sheets,spreadsheetId,destination,date,timestamp,hours,replies);
+      });
     }
   }catch(error){console.warn(`WARNING: 時間帯別受信は未取得です。${error.message}`);}
   try{

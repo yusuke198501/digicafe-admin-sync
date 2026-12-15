@@ -7,6 +7,7 @@ export const RECEIVE_HOURS_HEADERS=['対象日','取得日時','時間別受信�
 const replyHeader='時間別やり取り返信集計';
 const boxLabels=['A受信','B受信','C受信','E受信'];
 const replyLabels=['Aやり取り','Bやり取り','Cやり取り','Eやり取り'];
+const isCount=value=>Number.isSafeInteger(value)&&value>=0;
 const compact=value=>String(value??'').replace(/\s+/g,'');
 const count=value=>{
  const text=compact(value).replaceAll(',','');
@@ -101,7 +102,81 @@ export async function prepareReceiveHours(sheets,spreadsheetId,metadata){
  return {rangePrefix,index:values.slice(1)};
 }
 
-export async function recordReceiveHours(sheets,spreadsheetId,destination,date,observedAt,hours,replies=null){
+function decodedHours(value){
+ try{
+  const hours=JSON.parse(value);
+  return Array.isArray(hours)?hours:[];
+ }catch{return [];}
+}
+
+export function receiveRecoveryTasks(index,timestamp){
+ const today=timestamp.slice(0,10);
+ const midnight=Date.parse(today+'T00:00:00Z');
+ const byDate=new Map(index.map(row=>[row[0],row]));
+ return [0,1,2].flatMap(daysAgo=>{
+  const day=new Date(midnight-daysAgo*86_400_000).toISOString().slice(0,10);
+  const throughHour=daysAgo?24:Number(timestamp.slice(11,13));
+  const row=byDate.get(day);
+  const missing=[2,3].some(column=>{
+   const hours=decodedHours(row?.[column]);
+   return Array.from({length:throughHour},(_,i)=>hours[i]).some(hour=>
+    !Array.isArray(hour)||hour.length!==5||!hour.every(isCount));
+  });
+  return missing?[{day,throughHour,observedAt:daysAgo?day+' 23:59:59':timestamp}]:[];
+ });
+}
+
+export function isReceiveRecoveryTime(timestamp){
+ const minute=Number(timestamp.slice(14,16))%30;
+ return minute>=15&&minute<20;
+}
+
+export function receiveReportUrl(url,day){
+ const request=new URL(url);
+ for(const key of ['mail_start','mail_end','created_at_start','created_at_end'])request.searchParams.set(key,day);
+ return request.href;
+}
+
+export async function withReceiveQuotaRetry(operation,{
+ deadline=Infinity,now=Date.now,wait=ms=>new Promise(resolve=>setTimeout(resolve,ms)),log=console.warn,
+}={}){
+ try{return await operation();}
+ catch(error){
+  if(Number(error?.response?.status??error?.code)!==429)throw error;
+  const headers=error?.response?.headers;
+  const retryAfter=Number(headers?.get?.('retry-after')??headers?.['retry-after'])||0;
+  const delay=Math.max(65_000,retryAfter*1000);
+  if(now()+delay+5000>=deadline)throw error;
+  log(`時間帯別受信: Sheets HTTP 429。 ${delay/1000} 秒後に再取得します。`);
+  await wait(delay);
+  return operation();
+ }
+}
+
+export async function repairReceiveHours({sheets,spreadsheetId,metadata,timestamp,fetchReport,retry}){
+ const destination=await retry(()=>prepareReceiveHours(sheets,spreadsheetId,metadata));
+ const tasks=receiveRecoveryTasks(destination.index,timestamp);
+ const reports=await Promise.allSettled(tasks.map(async ({day,throughHour})=>{
+  const html=await fetchReport(day);
+  const hours=parseReceiveHours(html,day,throughHour);
+  let replies=null;
+  try{replies=parseReplyHours(html,throughHour);}
+  catch{console.warn(`WARNING: ${day}の時間帯別返信は次の補完時に再取得します。`);}
+  return {hours,replies};
+ }));
+ for(const [i,{day,observedAt}] of tasks.entries()){
+  const report=reports[i];
+  if(report.status==='rejected'){
+   console.warn(`WARNING: ${day}の時間帯別受信は次の補完時に再取得します。`);
+   continue;
+  }
+  const {hours,replies}=report.value;
+  await retry(()=>recordReceiveHours(sheets,spreadsheetId,destination,day,observedAt,hours,replies,{fillMissingOnly:true}));
+ }
+ return {checked:tasks.map(task=>task.day),remaining:receiveRecoveryTasks(destination.index,timestamp).map(task=>task.day)};
+}
+
+export async function recordReceiveHours(sheets,spreadsheetId,destination,date,observedAt,hours,replies=null,{fillMissingOnly=false}={}){
  if(!hours.some(row=>row?.[0]!==null&&row?.[0]!==undefined))return;
  const {rangePrefix,index}=destination;
  const rows=index.flatMap(([day],i)=>day===date?[i]:[]);
@@ -111,11 +186,14 @@ export async function recordReceiveHours(sheets,spreadsheetId,destination,date,o
  const merge=(current,column)=>{
   const stored=index[position]?.[column]??'';
   if(!current)return stored;
-  let previous=null;
-  try{previous=JSON.parse(stored);}catch{}
-  return JSON.stringify(current.map((row,hour)=>row?.map((value,series)=>value??previous?.[hour]?.[series]??null)??previous?.[hour]??null));
+  const previous=decodedHours(stored);
+  return JSON.stringify(current.map((row,hour)=>row?.map((value,series)=>{
+   const existing=previous[hour]?.[series];
+   return fillMissingOnly&&isCount(existing)?existing:value??existing??null;
+  })??previous[hour]??null));
  };
  const values=[[date,observedAt,merge(hours,2),merge(replies,3)]];
+ if(fillMissingOnly&&position!==undefined&&[2,3].every(column=>values[0][column]===(index[position][column]??'')))return;
  if(position!==undefined){
   const row=position+2;
   await sheets.spreadsheets.values.update({spreadsheetId,range:rangePrefix+`A${row}:D${row}`,valueInputOption:'RAW',requestBody:{values}});
