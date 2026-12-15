@@ -188,6 +188,10 @@ async function run(){
   const mail=await openReader(2,process.env.DC_MAIL_DETAIL_MYSQL_USER,process.env.DC_MAIL_DETAIL_MYSQL_PASSWORD);
   const columns=await mail("SELECT CONCAT(TABLE_NAME,'.',COLUMN_NAME) AS column_name_checked FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA='digicafe' AND TABLE_NAME IN ('mail_data','user_data') AND (LOWER(COLUMN_NAME) REGEXP 'sex|gender|flg|^uid$|^soushinn_date$') ORDER BY TABLE_NAME,ORDINAL_POSITION",'column_name_checked');
   console.log(JSON.stringify({mailHourProbe:columns.flat().filter(value=>/^(mail_data|user_data)\.[a-zA-Z0-9_]+$/.test(value))}));
+  const types=await mail("SELECT COLUMN_TYPE AS sex_column_type FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA='digicafe' AND TABLE_NAME='user_data' AND COLUMN_NAME='sex'",'sex_column_type');
+  const sample=await mail("SELECT u.sex AS sex_group, m.SOUSHINN_OP_FLG AS sender_type, m.JUSHINN_OP_FLG AS recipient_type, COUNT(*) AS messages, COUNT(DISTINCT m.SOUSHINN_UID) AS senders FROM digicafe.mail_data m FORCE INDEX (SOUSHINN_DATE) LEFT JOIN digicafe.user_data u ON u.uid=m.SOUSHINN_UID WHERE m.SOUSHINN_DATE>='2026-12-14' AND m.SOUSHINN_DATE<'2026-12-15' GROUP BY 1,2,3 ORDER BY 1,2,3",'sex_group');
+  const coverage=await mail("SELECT COUNT(*) AS date_coverage FROM (SELECT MAIL_NO FROM digicafe.mail_data FORCE INDEX (SOUSHINN_DATE) WHERE SOUSHINN_DATE>='2026-11-01' AND SOUSHINN_DATE<'2026-11-02' LIMIT 1) x",'date_coverage');
+  console.log(JSON.stringify({mailHourSample:{types,sample,coverage}}));
   return;
  }
  if(specific)need(parseDay(specific)>= '2026-12-01'&&specific<=latest,'report_day_is_not_complete');
