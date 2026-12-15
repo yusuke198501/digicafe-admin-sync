@@ -91,11 +91,11 @@ export function parseDepartureRegistrations(html,from,to,selected){
  });
 }
 
-async function departures(from,to,selected){
+async function departures(from,to,selected,timeout=20000){
  const url=new URL(leaveUrl(from));
  url.searchParams.set('end',to);
  url.searchParams.set('created_at_end',to);
- const response=await axios.get(url.href,{timeout:20000,maxRedirects:0,headers:{'User-Agent':'Mozilla/5.0'}});
+ const response=await axios.get(url.href,{timeout,maxRedirects:0,headers:{'User-Agent':'Mozilla/5.0'}});
  return parseDepartureRegistrations(response.data,from,to,selected);
 }
 
@@ -141,7 +141,7 @@ async function main(){
  const {values,index}=await prepareSheet(client,id);
  const pending=dates.filter(day=>manual||!index.has(day)||!Number.isSafeInteger(index.get(day).row[2]));
  if(!pending.length){console.log('No registration days to collect.');return;}
- const pool=createPartnerReportPool({account:process.env.LOG_ACCOUNT,password:process.env.LOG_PASSWORD,deadline:start.getTime()+245000});
+ const pool=createPartnerReportPool({account:process.env.LOG_ACCOUNT,password:process.env.LOG_PASSWORD,deadline:start.getTime()+(manual?320000:245000)});
  const form=await pool.get(new URL('list',base).href);
  const months=Object.values(Object.groupBy(pending,day=>day.slice(0,7)));
  const totals=new Map();
@@ -167,7 +167,17 @@ async function main(){
     catch(error){failedDays.push(day);console.warn('退会明細の登録日時を取得できませんでした。 '+day+' '+safeFetchFailure(error));}
    }
   }));
-  console.log(JSON.stringify({departureRegistrations:{loaded:departureDays.length-failedDays.length-(departureDays.length-next),failedDays,unreadDays:departureDays.slice(next),inPeriod:departed.length}}));
+  const remaining=[];
+  let retry=0;
+  await Promise.all(Array.from({length:2},async()=>{
+   while(retry<failedDays.length&&Date.now()-start.getTime()<250000){
+    const day=failedDays[retry++];
+    try{departed.push(...await departures(day,day,selected,45000));}
+    catch(error){remaining.push(day);console.warn('退会明細を再取得できませんでした。 '+day+' '+safeFetchFailure(error));}
+   }
+  }));
+  remaining.push(...failedDays.slice(retry));
+  console.log(JSON.stringify({departureRegistrations:{loaded:next-remaining.length,failedDays:remaining,unreadDays:departureDays.slice(next),inPeriod:departed.length}}));
  }
  let recovered=0,overage=0;
  const results=await Promise.allSettled(ranges.map(async days=>{
