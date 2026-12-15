@@ -22,4 +22,5 @@ test('writes and verifies only the gross column on existing snapshot rows',async
  await saveGrossSales(sheets,'test',103,[[7547,1270820]]);
  assert.deepEqual(written.data,[{range:"'シート8'!CY7547",values:[[1270820]]}]);
  assert.equal(written.includeValuesInResponse,true);
+ assert.equal(written.responseValueRenderOption,'UNFORMATTED_VALUE');
 });

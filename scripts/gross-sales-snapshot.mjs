@@ -18,7 +18,9 @@ export async function saveGrossSales(sheets, spreadsheetId, width, entries) {
     await values.update({spreadsheetId,range:sheet+'CY1',valueInputOption:'RAW',requestBody:{values:[[header]]}});
   }
   const data=entries.map(([row,amount])=>({range:sheet+'CY'+row,values:[[amount]]}));
-  const response=await values.batchUpdate({spreadsheetId,requestBody:{valueInputOption:'RAW',includeValuesInResponse:true,data}});
+  const response=await values.batchUpdate({spreadsheetId,requestBody:{
+    valueInputOption:'RAW',includeValuesInResponse:true,responseValueRenderOption:'UNFORMATTED_VALUE',data,
+  }});
   if(response.data.responses?.length!==entries.length||entries.some(([,amount],i)=>response.data.responses[i]?.updatedData?.values?.[0]?.[0]!==amount))
     throw Error('グロス売上の書き込み後の照合に失敗しました。');
 }
