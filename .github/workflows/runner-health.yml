@@ -1,17 +1,52 @@
-name: UF-0049 ランナー状態診断
+name: 検証用 自動同報初回返信 1回確認
+
 on:
   workflow_dispatch:
+    inputs:
+      force:
+        description: 'キャラIDに変更がなくても未確定の当月を再取得する'
+        type: boolean
+        default: false
+
 permissions:
   contents: read
+
+concurrency:
+  group: validation-first-reply-import
+  cancel-in-progress: false
+
 jobs:
-  diagnose:
+  sync:
+    if: github.repository_id == '1333850654' && github.ref == 'refs/heads/codex/validation-reply-sync-check'
     runs-on: [self-hosted, Windows, X64, UF-0049]
-    timeout-minutes: 3
+    timeout-minutes: 18
     defaults:
       run:
         shell: powershell
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - run: powershell -NoProfile -File scripts/runner-health.ps1
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Install isolated dependencies
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $toolPath = Join-Path $env:RUNNER_TEMP ("validation-reply-tools-" + $env:GITHUB_RUN_ID + "-" + $env:GITHUB_RUN_ATTEMPT)
+          npm install --prefix $toolPath --ignore-scripts --no-save --no-audit --no-fund cheerio@1.2.0 googleapis@144.0.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Query and verify the validation workbook import
+        env:
+          VALIDATION_REPLY_SPREADSHEET_ID: ${{ secrets.AUTO_REPLY_VALIDATION_SPREADSHEET_ID }}
+          VALIDATION_FORCE: ${{ inputs.force == true }}
+          REPLY_DB_HOST: ${{ secrets.DC_SEND_LOG_MYSQL_HOST }}
+          REPLY_DB_USER: ${{ secrets.DC_MAIL_DETAIL_MYSQL_USER }}
+          REPLY_DB_PASSWORD: ${{ secrets.DC_MAIL_DETAIL_MYSQL_PASSWORD }}
+          REPLY_GOOGLE_SERVICE_ACCOUNT: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $toolPath = Join-Path $env:RUNNER_TEMP ("validation-reply-tools-" + $env:GITHUB_RUN_ID + "-" + $env:GITHUB_RUN_ATTEMPT)
+          $env:NODE_PATH = Join-Path $toolPath 'node_modules'
+          node scripts/sync-validation-replies.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
