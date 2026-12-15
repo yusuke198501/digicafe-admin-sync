@@ -5,6 +5,8 @@ import {cohortListUrl,parseCohortMembers} from './user-retention.mjs';
 import {jstTimestamp,registrationUrl} from './sync-sheet8.js';
 import {parseKaidanRegistrationDays} from './kaidan-report.js';
 import * as cheerio from 'cheerio';
+import axios from 'axios';
+import {leaveUrl} from './voluntary-leaves.js';
 
 const base='https://log.digicafe.jp/partner/';
 const title='_男性登録時間帯';
@@ -92,20 +94,19 @@ async function main(){
   const tokenized=(cell.html()??'').replace(/\d/g,'#').replace(/[^\s:#<>\/=a-zA-Z"'()年月日時分秒-]/g,'?')
    .replace(/[A-Z0-9a-z_-]+/g,word=>['br','span','time','title'].includes(word)?word:'x').slice(0,120);
   const search=b('input[name="sum"]').closest('form');
-  const fieldNames=[...new Set(search.find('input[name],select[name]').toArray().map(el=>b(el).attr('name')))];
-  const statusOptions=search.find('input[type="radio"],input[type="checkbox"]').toArray()
-   .map(el=>({field:b(el).attr('name'),value:b(el).attr('value'),label:b(el).parent('label').text().trim()}));
+  const query=new URL(cohortListUrl(form,day,day)).searchParams;
+  const defaults=[...query].filter(([name,value])=>['mode','dev','community_id','all_area','all_marriage','all_sm','hours','is_nomail','is_block_user','is_flag','is_profile_image'].includes(name)&&/^\d+$/.test(value));
+  const modeOptions=search.find('select[name="mode"] option').toArray().map(el=>({value:b(el).attr('value'),label:b(el).text().trim()}));
   const detailsRoutes=[...new Set(a('table a[href]').toArray().flatMap(el=>{
    const url=new URL(a(el).attr('href'),base);
    return url.origin===new URL(base).origin&&/^[/a-z_]+$/.test(url.pathname)?[url.pathname]:[];
   }))];
-  const leaveReport=await fetch('http://log.digicafe.jp:8081/admin/data/user/leave?start='+day+'&end='+day+'&sex=0&sum=%E9%9B%86%E8%A8%88',{redirect:'manual',signal:AbortSignal.timeout(14000)}).then(async res=>{
-   if(!res.ok)return {status:res.status};
-   const c=cheerio.load(await res.text());
+  const leaveReport=await axios.get(leaveUrl(day),{timeout:22000,maxRedirects:0,headers:{'User-Agent':'Mozilla/5.0'}}).then(res=>{
+   const c=cheerio.load(res.data);
    const headers=c('table').toArray().map(table=>c(table).find('tr').first().children('td,th').map((_,el)=>c(el).text().trim()).get()).filter(row=>row.includes('ユーザID')).flat();
    return {status:res.status,columns:headers};
-  }).catch(()=>({unavailable:true}));
-  console.log(JSON.stringify({registrationProbe:{termOptions,clockMarkupShape:tokenized,fieldNames,statusOptions,detailsRoutes,leaveReport}}));
+  }).catch(error=>({status:error.response?.status,code:error.code}));
+  console.log(JSON.stringify({registrationProbe:{termOptions,clockMarkupShape:tokenized,defaults,modeOptions,detailsRoutes,leaveReport}}));
   return;
  }
  const dates=requestedRegistrationDays(manual,stamp.slice(0,10));
