@@ -5,6 +5,7 @@ import {CookieJar} from 'tough-cookie';
 import * as cheerio from 'cheerio';
 import {todayRegistrationMailUrl,parseCohortMail,jstTimestamp,cohortSalesUrl,parseCohortSalesReport} from './sync-sheet8.js';
 import {pointReportUrl} from './daily-point-spending.mjs';
+import {parseGrossSales} from './gross-sales-report.js';
 const probe=process.env.PROBE_DATE;
 const date=probe.replace(/^deposit:/,'');
 const client=wrapper(axios.create({jar:new CookieJar(),timeout:120000,headers:{'User-Agent':'Mozilla/5.0'}}));
@@ -41,7 +42,19 @@ if(probe.startsWith('deposit:')){
    if(!first.includes('グロス'))return [];
    return rows.slice(0,2).map((_,row)=>$(row).children('td,th').map((_,el)=>$(el).text().trim()).get()).get();
   });
-  return {fields,reportHeaders:[...new Set(reportHeaders)]};
+  const totals=[];
+  for(const [scope,start,end] of scopes.slice(0,2)){
+   const url=new URL(pointReportUrl(base,date));
+   url.searchParams.set('created_at_start',start||'1900-01-01');
+   url.searchParams.set('created_at_end',end);
+   url.searchParams.set('is_create','1');
+   const selected=await client.get(url.href,{timeout:38000});
+   const b=cheerio.load(selected.data),f=b('input[name="action_start"]').closest('form');
+   let gross=null;
+   try{gross=parseGrossSales(selected.data,{iso:date});}catch{}
+   totals.push({scope,gross,registration:[f.find('[name="created_at_start"]').val(),f.find('[name="created_at_end"]').val()],isCreate:f.find('[name="is_create"]:checked').val()});
+  }
+  return {fields,reportHeaders:[...new Set(reportHeaders)],unfiltered:parseGrossSales(res.data,{iso:date}),totals};
  })().catch(()=>null);
  console.log(JSON.stringify({depositCohortProbe:{date,cut,scopes:results.map((result,i)=>result.status==='fulfilled'?result.value:{scope:scopes[i][0],error:result.reason?.code}),point}}));
 }else try {
