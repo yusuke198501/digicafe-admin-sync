@@ -1,6 +1,7 @@
 import {hostname} from 'node:os';
 import * as cheerio from 'cheerio';
 import {google} from 'googleapis';
+import {collectMailRegistrationHours} from './registration-mail-hour-rollup.mjs';
 const base=new URL('https://log.digicafe.jp/phpMyAdmin/');
 if(hostname().toUpperCase()!=='UF-0049')throw Error('Unexpected runner');
 const entity=value=>(value??'').replace(/&(?:amp|quot|apos|lt|gt|#39);/gi,m=>({'&amp;':'&','&quot;':'"','&apos;':"'",'&lt;':'<','&gt;':'>','&#39;':"'"})[m.toLowerCase()]??m);
@@ -184,9 +185,19 @@ async function reportSheet(){
 function jstNow(){return new Date(Date.now()+9*3600000).toISOString().slice(0,16).replace('T',' ');}
 async function run(){
  const at=jstNow(),latest=shift(at.slice(0,10),-2),specific=process.env.REPLY24_DAY;
+ if(specific?.startsWith('mail-hours:')){
+  const mail=await openReader(2,process.env.DC_MAIL_DETAIL_MYSQL_USER,process.env.DC_MAIL_DETAIL_MYSQL_PASSWORD);
+  await collectMailRegistrationHours(mail,specific.slice('mail-hours:'.length),at);
+  return;
+ }
  if(specific)need(parseDay(specific)>= '2026-12-01'&&specific<=latest,'report_day_is_not_complete');
  const ops=await openReader(1,process.env.DC_SEND_LOG_MYSQL_USER,process.env.DC_SEND_LOG_MYSQL_PASSWORD);
  const mail=await openReader(2,process.env.DC_MAIL_DETAIL_MYSQL_USER,process.env.DC_MAIL_DETAIL_MYSQL_PASSWORD);
+ const mailHours=specific?null:async()=>{
+  const to=shift(at.slice(0,10),-1),from=shift(to,-2);
+  try{await collectMailRegistrationHours(mail,from+':'+to,at,{skipComplete:true});}
+  catch{console.warn('Male mail hourly report is unavailable. The next scheduled run will retry.');}
+ };
  const sheet=await reportSheet();
  const days=specific?[specific]:[shift(latest,-2),shift(latest,-1),latest].filter(day=>day>= '2026-12-12'&&!sheet.index.has(day));
  for(const day of days){
@@ -195,6 +206,7 @@ async function run(){
   console.log(JSON.stringify({day,status:'readback_verified',matched:result.matched,counts:result.counts}));
  }
  if(!days.length)console.log('No missing fully observed dates.');
+ await mailHours?.();
 }
 try{await run();}catch(e){
  // Error objects from the HTTP and Sheets clients can contain authorization headers.
