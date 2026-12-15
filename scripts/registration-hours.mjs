@@ -95,7 +95,7 @@ async function departures(from,to,selected){
  const url=new URL(leaveUrl(from));
  url.searchParams.set('end',to);
  url.searchParams.set('created_at_end',to);
- const response=await axios.get(url.href,{timeout:30000,maxRedirects:0,headers:{'User-Agent':'Mozilla/5.0'}});
+ const response=await axios.get(url.href,{timeout:20000,maxRedirects:0,headers:{'User-Agent':'Mozilla/5.0'}});
  return parseDepartureRegistrations(response.data,from,to,selected);
 }
 
@@ -156,13 +156,18 @@ async function main(){
  const departed=[];
  if(manual){
   const selected=new Set(pending),today=stamp.slice(0,10);
-  const departureRanges=[];
-  for(let from=pending[0];from<=today;from=shift(from,7))departureRanges.push([from,shift(from,6)<today?shift(from,6):today]);
-  const reports=await Promise.allSettled(departureRanges.map(([from,to])=>departures(from,to,selected)));
-  for(const [i,report] of reports.entries()){
-   if(report.status==='fulfilled')departed.push(...report.value);
-   else console.warn('退会明細の登録日時を取得できませんでした。 '+departureRanges[i].join('〜')+' '+safeFetchFailure(report.reason));
-  }
+  const departureDays=[];
+  for(let day=today;day>=pending[0];day=shift(day,-1))departureDays.push(day);
+  const failedDays=[];
+  let next=0;
+  await Promise.all(Array.from({length:4},async()=>{
+   while(next<departureDays.length&&Date.now()-start.getTime()<185000){
+    const day=departureDays[next++];
+    try{departed.push(...await departures(day,day,selected));}
+    catch(error){failedDays.push(day);console.warn('退会明細の登録日時を取得できませんでした。 '+day+' '+safeFetchFailure(error));}
+   }
+  }));
+  console.log(JSON.stringify({departureRegistrations:{loaded:departureDays.length-failedDays.length-(departureDays.length-next),failedDays,unreadDays:departureDays.slice(next),inPeriod:departed.length}}));
  }
  let recovered=0,overage=0;
  const results=await Promise.allSettled(ranges.map(async days=>{
@@ -176,8 +181,11 @@ async function main(){
    .filter(member=>selected.has(member.registered));
   const origin=registrationHours(days,members,totals);
   if(!departed.length)return origin;
-  const augmented=registrationHours(days,[...members,...departed.filter(member=>selected.has(member.registered))],totals);
-  return augmented.map((row,i)=>{
+  return origin.map((base,i)=>{
+   const day=days[i];
+   let row;
+   try{[row]=registrationHours([day],[...members,...departed].filter(member=>member.registered===day),totals);}
+   catch{console.warn('会員一覧と退会明細で登録時刻が一致しない日があります。 '+day);return base;}
    if(row.total===null||row.members>row.total){overage+=Number(row.total!==null);return origin[i];}
    recovered+=row.members-row.unknown-(origin[i].members-origin[i].unknown);
    return row;
