@@ -91,7 +91,21 @@ async function main(){
   const cell=rows.eq(1).children('td').eq(heads.indexOf('登録日時'));
   const tokenized=(cell.html()??'').replace(/\d/g,'#').replace(/[^\s:#<>\/=a-zA-Z"'()年月日時分秒-]/g,'?')
    .replace(/[A-Z0-9a-z_-]+/g,word=>['br','span','time','title'].includes(word)?word:'x').slice(0,120);
-  console.log(JSON.stringify({registrationProbe:{termOptions,clockMarkupShape:tokenized,cellAttributeNames:Object.keys(cell.get(0)?.attribs??{})}}));
+  const search=b('input[name="sum"]').closest('form');
+  const fieldNames=[...new Set(search.find('input[name],select[name]').toArray().map(el=>b(el).attr('name')))];
+  const statusOptions=search.find('input[type="radio"],input[type="checkbox"]').toArray()
+   .map(el=>({field:b(el).attr('name'),value:b(el).attr('value'),label:b(el).parent('label').text().trim()}));
+  const detailsRoutes=[...new Set(a('table a[href]').toArray().flatMap(el=>{
+   const url=new URL(a(el).attr('href'),base);
+   return url.origin===new URL(base).origin&&/^[/a-z_]+$/.test(url.pathname)?[url.pathname]:[];
+  }))];
+  const leaveReport=await fetch('http://log.digicafe.jp:8081/admin/data/user/leave?start='+day+'&end='+day+'&sex=0&sum=%E9%9B%86%E8%A8%88',{redirect:'manual',signal:AbortSignal.timeout(14000)}).then(async res=>{
+   if(!res.ok)return {status:res.status};
+   const c=cheerio.load(await res.text());
+   const headers=c('table').toArray().map(table=>c(table).find('tr').first().children('td,th').map((_,el)=>c(el).text().trim()).get()).filter(row=>row.includes('ユーザID')).flat();
+   return {status:res.status,columns:headers};
+  }).catch(()=>({unavailable:true}));
+  console.log(JSON.stringify({registrationProbe:{termOptions,clockMarkupShape:tokenized,fieldNames,statusOptions,detailsRoutes,leaveReport}}));
   return;
  }
  const dates=requestedRegistrationDays(manual,stamp.slice(0,10));
