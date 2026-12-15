@@ -1,6 +1,7 @@
 import {hostname} from 'node:os';
 import * as cheerio from 'cheerio';
 import {google} from 'googleapis';
+import {collectMailRegistrationHours} from './registration-mail-hour-rollup.mjs';
 const base=new URL('https://log.digicafe.jp/phpMyAdmin/');
 if(hostname().toUpperCase()!=='UF-0049')throw Error('Unexpected runner');
 const entity=value=>(value??'').replace(/&(?:amp|quot|apos|lt|gt|#39);/gi,m=>({'&amp;':'&','&quot;':'"','&apos;':"'",'&lt;':'<','&gt;':'>','&#39;':"'"})[m.toLowerCase()]??m);
@@ -184,6 +185,11 @@ async function reportSheet(){
 function jstNow(){return new Date(Date.now()+9*3600000).toISOString().slice(0,16).replace('T',' ');}
 async function run(){
  const at=jstNow(),latest=shift(at.slice(0,10),-2),specific=process.env.REPLY24_DAY;
+ if(specific?.startsWith('mail-hours:')){
+  const mail=await openReader(2,process.env.DC_MAIL_DETAIL_MYSQL_USER,process.env.DC_MAIL_DETAIL_MYSQL_PASSWORD);
+  await collectMailRegistrationHours(mail,specific.slice('mail-hours:'.length),at);
+  return;
+ }
  if(specific==='mail-hour-probe'){
   const mail=await openReader(2,process.env.DC_MAIL_DETAIL_MYSQL_USER,process.env.DC_MAIL_DETAIL_MYSQL_PASSWORD);
   const columns=await mail("SELECT CONCAT(TABLE_NAME,'.',COLUMN_NAME) AS column_name_checked FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA='digicafe' AND TABLE_NAME IN ('mail_data','user_data') AND (LOWER(COLUMN_NAME) REGEXP 'sex|gender|flg|^uid$|^soushinn_date$') ORDER BY TABLE_NAME,ORDINAL_POSITION",'column_name_checked');
