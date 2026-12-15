@@ -22,12 +22,13 @@ import { pathToFileURL } from 'node:url';
 import { fetchClickSummary } from './cats-clicks.js';
 import {acquisitionRegistrationUrl,codeSnapshotCell,collectCodeBilling,enableAcquisitionCodeColumn,enableMonthAgeColumns,parseAcquisitionRegistrations} from './acquisition-code-snapshot.mjs';
 import {parseKaidanMetrics,parseKaidanMonth} from './kaidan-report.js';
-import { parseMalePointActivity,parsePaidMaleAllUsagePt,parsePaidMalePointSpending } from './gross-sales-report.js';
+import { parseGrossSales,parseMalePointActivity,parsePaidMaleAllUsagePt,parsePaidMalePointSpending } from './gross-sales-report.js';
 import { fetchPaymentPoints } from './payment-points.js';
 import { enablePointActivityColumns, enablePointBalanceColumns, storePaidSpending } from './point-activity-columns.mjs';
 import { parseMalePointBalance } from './male-point-balance.mjs';
 import {parseReceiveHours,parseReplyHours,prepareReceiveHours,recordReceiveHours} from './receive-hours.mjs';
 import {collectDailyPoints,pointHistoryDates,pointReportUrl,saveDailyPoints} from './daily-point-spending.mjs';
+import {saveGrossSales} from './gross-sales-snapshot.mjs';
 import { hourlyVoluntaryLeaves, fetchVoluntaryLeaves } from './voluntary-leaves.js';
 
 const BASE = 'https://log.digicafe.jp/partner/';
@@ -463,6 +464,29 @@ async function main() {
   // A:Y positions are fixed by agreement; display labels may be renamed.
   const metadata = await sheets.spreadsheets.get({spreadsheetId,fields:'sheets(properties(sheetId,title,gridProperties(columnCount)))'});
   validateSnapshotDestination(metadata.data.sheets);
+  if(process.env.GROSS_SALES_RANGE){
+    const dates=pointHistoryDates(process.env.GROSS_SALES_RANGE,actualTimestamp.slice(0,10));
+    if(dates.length>62)throw Error('グロス売上の再集計は62日以内で指定してください。');
+    const index=(await sheets.spreadsheets.values.get({spreadsheetId,range:`${SHEET}!A2:A`})).data.values??[];
+    const finals=new Map();
+    index.forEach(([stamp],i)=>{
+      const day=typeof stamp==='string'?stamp.slice(0,10):'';
+      if(stamp===day+' 23:59:59'&&dates.includes(day)){
+        if(finals.has(day))throw Error('シート8の日末記録が重複しています。');
+        finals.set(day,i+2);
+      }
+    });
+    const pool=createPartnerReportPool({account:required('LOG_ACCOUNT'),password:required('LOG_PASSWORD'),deadline:start.getTime()+250000});
+    const days=dates.filter(day=>finals.has(day));
+    if(!days.length)throw Error('対象期間にシート8の日末記録がありません。');
+    const records=await collectDailyPoints(days,(from,to)=>pool.get(pointReportUrl(BASE,from,to)),
+      (html,day)=>[day,parseGrossSales(html,{iso:day})]);
+    if(records.length!==days.length)throw Error('対象期間のグロス売上をすべて確認できません。');
+    const width=metadata.data.sheets.find(s=>s.properties?.sheetId===1467610996).properties.gridProperties.columnCount;
+    await saveGrossSales(sheets,spreadsheetId,width,records.map(([day,sales])=>[finals.get(day),sales]));
+    console.log(JSON.stringify({grossSalesBackfill:{days:records.length,from:days[0],to:days.at(-1),last:records.at(-1)}}));
+    return;
+  }
   if(process.env.POINT_HISTORY_RANGE){
     const dates=pointHistoryDates(process.env.POINT_HISTORY_RANGE,actualTimestamp.slice(0,10));
     const pool=createPartnerReportPool({account:required('LOG_ACCOUNT'),password:required('LOG_PASSWORD'),deadline:start.getTime()+250000});
@@ -758,6 +782,12 @@ async function main() {
   while (verified.length < row.length && row.slice(verified.length).every(v => v === '')) verified.push('');
   if (JSON.stringify(verified) !== JSON.stringify(row)) throw new Error('追記後の照合に失敗しました。');
   console.log(JSON.stringify({range,timestamp:row[0],fieldCount:row.length,boxFieldsAvailable:row.slice(33).map(v=>v!=='')}));
+  try{
+    const rowNumber=Number(range.match(/!A(\d+):/)?.[1]);
+    const gross=parseGrossSales(await ptHtml,{iso:date});
+    await saveGrossSales(sheets,spreadsheetId,gridWidth,[[rowNumber,gross]]);
+    console.log(JSON.stringify({grossSalesSaved:{timestamp,amount:gross}}));
+  }catch(error){console.warn('WARNING: グロス売上は未取得です。 '+safeFetchFailure(error));}
   try{
     const rowNumber=Number(range.match(/!A(\d+):/)?.[1]);
     const verifiedSenderCohorts=paidSenderCohorts?.reduce((sum,count)=>sum+count,0)===row[3]?paidSenderCohorts:null;

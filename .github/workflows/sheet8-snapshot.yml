@@ -38,6 +38,10 @@ on:
         description: 'Backfill completed daily point use and deposit totals, YYYY-MM-DD:YYYY-MM-DD (1–366 days)'
         type: string
         default: ''
+      gross_sales_range:
+        description: 'Backfill gross sales on existing day-end rows, YYYY-MM-DD:YYYY-MM-DD (up to 62 days)'
+        type: string
+        default: ''
       box_activity_charts_only:
         description: 'Refresh BOX interaction charts only (no source collection or snapshot append)'
         type: boolean
@@ -88,8 +92,9 @@ jobs:
       - run: npm install --ignore-scripts --no-audit --no-fund
       - run: node --test scripts/snapshot-recovery.test.mjs scripts/historical-forecast.test.mjs scripts/final-snapshot.test.mjs scripts/ga4-snapshots.test.mjs scripts/cohort-login-charts.test.mjs scripts/today-registration-charts.test.mjs scripts/box-unread.test.js scripts/account-hourly-sends.test.js scripts/box-snapshot.test.js scripts/box-activity.test.js scripts/box-activity-charts.test.mjs scripts/box-unread-charts.test.mjs scripts/cohort-logins.test.js scripts/sync-sheet8.test.js scripts/partner-report-pool.test.js scripts/payment-points.test.js scripts/voluntary-leaves.test.js scripts/ga4-realtime.test.mjs scripts/ga4-chart.test.mjs scripts/all-received-chart.test.mjs scripts/expanded-chart.test.mjs scripts/expanded-chart.test.mjs
       - run: node --test scripts/acquisition-code-snapshot.test.mjs scripts/kaidan-report.test.js
+      - run: node --test scripts/gross-sales-snapshot.test.mjs
       - name: Record user retention and inactivity
-        if: ${{ inputs.user_analysis_only || (!inputs.forecast_setup && !inputs.fetch_diagnostics && !inputs.final_previous_day && !inputs.cohort_graph_setup && !inputs.full_snapshot && inputs.today_registration_probe_date == '' && !inputs.account_activity_only && inputs.receive_history_days == '' && inputs.point_history_range == '' && !inputs.box_activity_charts_only && !inputs.box_unread_probe && !inputs.ga4_probe && !inputs.payment_probe && !inputs.leave_probe) }}
+        if: ${{ inputs.user_analysis_only || (!inputs.forecast_setup && !inputs.fetch_diagnostics && !inputs.final_previous_day && !inputs.cohort_graph_setup && !inputs.full_snapshot && inputs.today_registration_probe_date == '' && !inputs.account_activity_only && inputs.receive_history_days == '' && inputs.point_history_range == '' && inputs.gross_sales_range == '' && !inputs.box_activity_charts_only && !inputs.box_unread_probe && !inputs.ga4_probe && !inputs.payment_probe && !inputs.leave_probe) }}
         continue-on-error: ${{ !inputs.user_analysis_only }}
         env:
           USER_ANALYSIS_ONLY: ${{ inputs.user_analysis_only }}
@@ -112,6 +117,7 @@ jobs:
           ACCOUNT_ACTIVITY_ONLY: ${{ inputs.account_activity_only }}
           RECEIVE_HISTORY_DAYS: ${{ inputs.receive_history_days }}
           POINT_HISTORY_RANGE: ${{ inputs.point_history_range }}
+          GROSS_SALES_RANGE: ${{ inputs.gross_sales_range }}
           FORCE_FULL_COLLECTION: ${{ inputs.full_snapshot }}
           FINAL_PREVIOUS_DAY: ${{ inputs.final_previous_day }}
           COHORT_GRAPH_SETUP_ONLY: ${{ inputs.cohort_graph_setup }}
