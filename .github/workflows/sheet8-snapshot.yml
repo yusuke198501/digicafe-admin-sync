@@ -146,8 +146,6 @@ jobs:
         env:
           DEPOSIT_COHORT_SNAPSHOT: ${{ inputs.deposit_cohort_snapshot }}
           DEPOSIT_SNAPSHOT_TIMESTAMP: ${{ steps.snapshot.outputs.snapshot_timestamp }}
-          LOG_ACCOUNT: ${{ secrets.LOG_ACCOUNT }}
-          LOG_PASSWORD: ${{ secrets.LOG_PASSWORD }}
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           SPREADSHEET_ID: '1gsDZpoK1WZ4iZN4F8AqCdRw2EJotpixposi8KgIy4gU'
         run: node scripts/deposit-cohort-snapshot.mjs

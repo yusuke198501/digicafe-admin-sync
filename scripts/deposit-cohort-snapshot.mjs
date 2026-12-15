@@ -20,10 +20,8 @@ export function registrationSplit(day){
 async function depositAmounts(fetch,day){
  const {first,before}=registrationSplit(day);
  const scopes=[[first,day],['1900-01-01',before],null];
- async function bySex(sex){
-  return Promise.all(scopes.map(async registration=>{
+ const [recent,existing,total]=await Promise.all(scopes.map(async registration=>{
    const url=new URL(cohortSalesUrl(day));
-   url.searchParams.set('sex',sex);
    if(registration){
     url.searchParams.set('reg_start',registration[0]);
     url.searchParams.set('reg_end',registration[1]);
@@ -33,12 +31,10 @@ async function depositAmounts(fetch,day){
    const [,amount]=parseCohortSalesReport(await fetch(url.href),url.searchParams,{allowBlank:true});
    if(!Number.isSafeInteger(amount)||amount<0)throw Error('入金額を確認できません。');
    return amount;
-  }));
- }
- const male=await bySex('0'),female=await bySex('1');
- if([male,female].some(([recent,existing,total])=>recent+existing!==total))
+ }));
+ if(recent+existing!==total)
   throw Error('新規・既存の合計が入金集計と一致しません。');
- return {recent:male[0]+female[0],existing:male[1]+female[1],total:male[2]+female[2]};
+ return {recent,existing,total};
 }
 
 async function saveRows(records){

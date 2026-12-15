@@ -362,7 +362,7 @@ export function parseCohortSalesReport(html, expected, {allowBlank=false}={}){
     if (form.find(`input[name="${name}"]`).attr('value') !== expected.get(name)) throw new Error('登録月別課金の検索期間が一致しません。');
   }
   const sex=expected.get('sex');
-  if(!['0','1'].includes(sex)||form.find(`input[name="sex"][value="${sex}"][checked]`).length!==1||
+  if(sex!=='0'||form.find('input[name="sex"][value="0"]:checked').length!==1||
    form.find('input[name="reg_flg"][value="1"]:checked').length!==Number(registration))
    throw new Error('性別・登録日考慮の条件が一致しません。');
   const totals = [];
