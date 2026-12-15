@@ -37,7 +37,7 @@ function memberAgeBand(ageText,birthdayText,observedDay){
  return Math.max(0,Math.min(5,Math.floor(age/10)-1));
 }
 
-export function parseCohortMembers(html,from,to,verifiedOnly=false,observedDay=to,{includeRegistrationHour=false}={}){
+export function parseCohortMembers(html,from,to,verifiedOnly=false,observedDay=to,{includeRegistrationHour=false,onUnknownRegistrationHour}={}){
  const $=cheerio.load(html);
  const form=$('input[name="sum"]').closest('form');
  const blank=name=>{
@@ -72,7 +72,14 @@ export function parseCohortMembers(html,from,to,verifiedOnly=false,observedDay=t
   const ageBand=ageIndex>=0||birthdayIndex>=0?memberAgeBand(
    ageIndex>=0?$(cells[ageIndex]).text():undefined,birthdayIndex>=0?$(cells[birthdayIndex]).text():undefined,observedDay,
   ):undefined;
-  const hour=includeRegistrationHour?reg.match(/^\d{4}[-/]\d{2}[-/]\d{2}[ T]([01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/)?.[1]:undefined;
+  // The report can split the date and clock with a <br>; text() then joins them.
+  const suffix=reg.slice(10).normalize('NFKC').trim();
+  const clock=/^(?:\([日月火水木金土](?:曜(?:日)?)?\)\s*)?T?\s*([01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?![\d:])/;
+  const hour=includeRegistrationHour?suffix.match(clock)?.[1]:undefined;
+  if(includeRegistrationHour&&hour===undefined&&onUnknownRegistrationHour){
+   const shape=suffix.replace(/\d/g,'#').replace(/[^\s:#()T年月日時分秒]/g,'?').slice(0,36);
+   onUnknownRegistrationHour(shape||'date-only');
+  }
   members.push({id,registered,login:datePart(login),send:datePart(send),...(code===undefined?{}:{code:/^[a-z0-9][a-z0-9_.-]{0,63}$/i.test(code)?code.toLowerCase():null}),...(ageBand===undefined?{}:{ageBand}),
    ...(includeRegistrationHour?{registrationHour:hour===undefined?null:Number(hour)}:{})});
  }

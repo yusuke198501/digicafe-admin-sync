@@ -90,11 +90,15 @@ async function main(){
   }catch(error){console.warn('日別登録数を照合できませんでした。 '+safeFetchFailure(error));}
  }));
  const ranges=Array.from({length:Math.ceil(pending.length/10)},(_,i)=>pending.slice(i*10,i*10+10));
+ const unknownShapes=new Set();
  const results=await Promise.allSettled(ranges.map(async days=>{
   const from=days[0],to=days.at(-1);
   const html=await pool.get(cohortListUrl(form,from,to));
   const selected=new Set(days);
-  const members=parseCohortMembers(html,from,to,false,stamp.slice(0,10),{includeRegistrationHour:true})
+  const members=parseCohortMembers(html,from,to,false,stamp.slice(0,10),{
+   includeRegistrationHour:true,
+   onUnknownRegistrationHour:shape=>{if(unknownShapes.size<4)unknownShapes.add(shape);},
+  })
    .filter(member=>selected.has(member.registered));
   return registrationHours(days,members,totals);
  }));
@@ -102,7 +106,8 @@ async function main(){
  await save(values,id,index,records,stamp);
  const collected=new Set(records.map(row=>row.day));
  const missing=pending.filter(day=>!collected.has(day));
- console.log(JSON.stringify({registrationHours:{days:records.length,missing,verifiedTotals:records.filter(row=>row.total!==null).length}}));
+ const timed=records.reduce((sum,row)=>sum+row.members-row.unknown,0);
+ console.log(JSON.stringify({registrationHours:{days:records.length,missing,timed,unknownShapes:[...unknownShapes],verifiedTotals:records.filter(row=>row.total!==null).length}}));
  if(missing.length)throw Error('一部の登録日の時刻を取得できませんでした。');
 }
 
