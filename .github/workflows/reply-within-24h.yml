@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       report_date:
-        description: Recalculate a fully observed send date (YYYY-MM-DD)
+        description: Recalculate a send date (YYYY-MM-DD) or hourly male mail (mail-hours:YYYY-MM-DD:YYYY-MM-DD)
         required: false
         type: string
 permissions:

@@ -190,19 +190,14 @@ async function run(){
   await collectMailRegistrationHours(mail,specific.slice('mail-hours:'.length),at);
   return;
  }
- if(specific==='mail-hour-probe'){
-  const mail=await openReader(2,process.env.DC_MAIL_DETAIL_MYSQL_USER,process.env.DC_MAIL_DETAIL_MYSQL_PASSWORD);
-  const columns=await mail("SELECT CONCAT(TABLE_NAME,'.',COLUMN_NAME) AS column_name_checked FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA='digicafe' AND TABLE_NAME IN ('mail_data','user_data') AND (LOWER(COLUMN_NAME) REGEXP 'sex|gender|flg|^uid$|^soushinn_date$') ORDER BY TABLE_NAME,ORDINAL_POSITION",'column_name_checked');
-  console.log(JSON.stringify({mailHourProbe:columns.flat().filter(value=>/^(mail_data|user_data)\.[a-zA-Z0-9_]+$/.test(value))}));
-  const types=await mail("SELECT COLUMN_TYPE AS sex_column_type FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA='digicafe' AND TABLE_NAME='user_data' AND COLUMN_NAME='sex'",'sex_column_type');
-  const sample=await mail("SELECT u.sex AS sex_group, m.SOUSHINN_OP_FLG AS sender_type, m.JUSHINN_OP_FLG AS recipient_type, COUNT(*) AS messages, COUNT(DISTINCT m.SOUSHINN_UID) AS senders FROM digicafe.mail_data m FORCE INDEX (SOUSHINN_DATE) LEFT JOIN digicafe.user_data u ON u.uid=m.SOUSHINN_UID WHERE m.SOUSHINN_DATE>='2026-12-14' AND m.SOUSHINN_DATE<'2026-12-15' GROUP BY 1,2,3 ORDER BY 1,2,3",'sex_group');
-  const coverage=await mail("SELECT COUNT(*) AS date_coverage FROM (SELECT MAIL_NO FROM digicafe.mail_data FORCE INDEX (SOUSHINN_DATE) WHERE SOUSHINN_DATE>='2026-11-01' AND SOUSHINN_DATE<'2026-11-02' LIMIT 1) x",'date_coverage');
-  console.log(JSON.stringify({mailHourSample:{types,sample,coverage}}));
-  return;
- }
  if(specific)need(parseDay(specific)>= '2026-12-01'&&specific<=latest,'report_day_is_not_complete');
  const ops=await openReader(1,process.env.DC_SEND_LOG_MYSQL_USER,process.env.DC_SEND_LOG_MYSQL_PASSWORD);
  const mail=await openReader(2,process.env.DC_MAIL_DETAIL_MYSQL_USER,process.env.DC_MAIL_DETAIL_MYSQL_PASSWORD);
+ const mailHours=specific?null:async()=>{
+  const to=shift(at.slice(0,10),-1),from=shift(to,-2);
+  try{await collectMailRegistrationHours(mail,from+':'+to,at,{skipComplete:true});}
+  catch{console.warn('Male mail hourly report is unavailable. The next scheduled run will retry.');}
+ };
  const sheet=await reportSheet();
  const days=specific?[specific]:[shift(latest,-2),shift(latest,-1),latest].filter(day=>day>= '2026-12-12'&&!sheet.index.has(day));
  for(const day of days){
@@ -211,6 +206,7 @@ async function run(){
   console.log(JSON.stringify({day,status:'readback_verified',matched:result.matched,counts:result.counts}));
  }
  if(!days.length)console.log('No missing fully observed dates.');
+ await mailHours?.();
 }
 try{await run();}catch(e){
  // Error objects from the HTTP and Sheets clients can contain authorization headers.
