@@ -1,5 +1,5 @@
 const sheet = "'シート8'!";
-const header = 'グロス売上（スポンサー決済込み）';
+export const grossSalesHeader = 'グロス売上（スポンサー決済込み）';
 
 export async function saveGrossSales(sheets, spreadsheetId, width, entries) {
   if (!entries.length) return;
@@ -12,10 +12,10 @@ export async function saveGrossSales(sheets, spreadsheetId, width, entries) {
     ]}});
   }
   const currentHeader=(await values.get({spreadsheetId,range:sheet+'CY1',valueRenderOption:'UNFORMATTED_VALUE'})).data.values?.[0]?.[0];
-  if (currentHeader !== header) {
+  if (currentHeader !== grossSalesHeader) {
     const column = (await values.get({spreadsheetId,range:sheet+'CY1:CY',valueRenderOption:'UNFORMATTED_VALUE'})).data.values ?? [];
     if (column.some(row=>row.some(value=>value!==''&&value!=null))) throw Error('グロス売上の保存先を確認できません。');
-    await values.update({spreadsheetId,range:sheet+'CY1',valueInputOption:'RAW',requestBody:{values:[[header]]}});
+    await values.update({spreadsheetId,range:sheet+'CY1',valueInputOption:'RAW',requestBody:{values:[[grossSalesHeader]]}});
   }
   const data=entries.map(([row,amount])=>({range:sheet+'CY'+row,values:[[amount]]}));
   const response=await values.batchUpdate({spreadsheetId,requestBody:{

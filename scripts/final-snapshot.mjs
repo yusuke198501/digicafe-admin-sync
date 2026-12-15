@@ -21,6 +21,9 @@ export async function saveFinalSnapshot(sheets,spreadsheetId,timestamps,row) {
     ]}});
   }
   const range="'シート8'!A"+rowNumber+':'+endColumn+rowNumber;
-  await sheets.spreadsheets.values.update({spreadsheetId,range,valueInputOption:'RAW',requestBody:{values:[row]}});
-  return {data:{updates:{updatedRange:range}}};
+  const saved=await sheets.spreadsheets.values.update({
+    spreadsheetId,range,valueInputOption:'RAW',includeValuesInResponse:true,responseValueRenderOption:'UNFORMATTED_VALUE',
+    requestBody:{values:[row]},
+  });
+  return {data:{updates:{updatedRange:range,updatedData:saved?.data?.updatedData}}};
 }
