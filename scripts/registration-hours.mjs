@@ -1,0 +1,112 @@
+import {google} from 'googleapis';
+import {pathToFileURL} from 'node:url';
+import {createPartnerReportPool,safeFetchFailure} from './partner-report-pool.js';
+import {cohortListUrl,parseCohortMembers} from './user-retention.mjs';
+import {jstTimestamp,registrationUrl} from './sync-sheet8.js';
+import {parseKaidanRegistrationDays} from './kaidan-report.js';
+
+const base='https://log.digicafe.jp/partner/';
+const title='_男性登録時間帯';
+const sheet=`'${title}'!`;
+const headers=['登録日','取得日時','男性新規登録数','会員一覧の人数','時刻不明','登録時刻別人数'];
+const startDay='2026-11-01';
+const dayMs=86400000;
+const dateMs=day=>Date.parse(day+'T00:00:00Z');
+const stampDay=ms=>new Date(ms).toISOString().slice(0,10);
+const shift=(day,n)=>stampDay(dateMs(day)+n*dayMs);
+
+export function requestedRegistrationDays(input,today){
+ const [from,to]=input?input.split(':'):[shift(today,-3),shift(today,-1)];
+ const days=(dateMs(to)-dateMs(from))/dayMs+1;
+ if(![from,to].every(day=>/^\d{4}-\d\d-\d\d$/.test(day)&&Number.isFinite(dateMs(day))&&stampDay(dateMs(day))===day)||
+    (input&&input!==from+':'+to)||!Number.isInteger(days)||days<1||days>62||to>=today)
+  throw Error('登録時間帯の集計期間は前日までの1〜62日です。');
+ return Array.from({length:days},(_,i)=>shift(from,i)).filter(day=>day>=startDay);
+}
+
+export function registrationHours(days,members,totals){
+ const output=new Map(days.map(day=>[day,{day,total:totals.get(day)??null,members:0,unknown:0,hours:Array(24).fill(0)}]));
+ for(const member of members){
+  const day=output.get(member.registered);
+  if(!day)throw Error('登録日が集計期間外です。');
+  day.members++;
+  const hour=member.registrationHour;
+  if(Number.isInteger(hour)&&hour>=0&&hour<24)day.hours[hour]++;
+  else day.unknown++;
+ }
+ return [...output.values()];
+}
+
+async function prepareSheet(client,id){
+ const tabs=(await client.spreadsheets.get({spreadsheetId:id,fields:'sheets.properties(title)'})).data.sheets??[];
+ if(!tabs.some(item=>item.properties.title===title)){
+  await client.spreadsheets.batchUpdate({spreadsheetId:id,requestBody:{requests:[
+   {addSheet:{properties:{title,gridProperties:{rowCount:1000,columnCount:6,frozenRowCount:1}}}},
+  ]}});
+ }
+ const values=client.spreadsheets.values;
+ const rows=(await values.get({spreadsheetId:id,range:sheet+'A1:F',valueRenderOption:'UNFORMATTED_VALUE'})).data.values??[];
+ if(rows.length&&headers.some((value,i)=>rows[0]?.[i]!==value))throw Error('男性登録時間帯の保存先が不正です。');
+ if(!rows.length)await values.update({spreadsheetId:id,range:sheet+'A1:F1',valueInputOption:'RAW',requestBody:{values:[headers]}});
+ const index=new Map();
+ for(const [i,row] of rows.slice(1).entries()){
+  if(!row[0])continue;
+  if(index.has(row[0]))throw Error('男性登録時間帯の登録日が重複しています。');
+  index.set(row[0],{number:i+2,row});
+ }
+ return {values,index};
+}
+
+async function save(values,id,index,records,stamp){
+ const updates=[],additions=[];
+ for(const {day,total,members,unknown,hours} of records){
+  const old=index.get(day);
+  if(old&&members-unknown<old.row[3]-old.row[4])continue;
+  const row=[day,stamp,total??old?.row[2]??'',members,unknown,JSON.stringify(hours)];
+  if(old)updates.push({range:sheet+'A'+old.number+':F'+old.number,values:[row]});
+  else additions.push(row);
+ }
+ if(updates.length)await values.batchUpdate({spreadsheetId:id,requestBody:{valueInputOption:'RAW',data:updates}});
+ if(additions.length)await values.append({spreadsheetId:id,range:sheet+'A:F',valueInputOption:'RAW',insertDataOption:'INSERT_ROWS',requestBody:{values:additions}});
+}
+
+async function main(){
+ const start=new Date(),stamp=jstTimestamp(start),id=process.env.SPREADSHEET_ID;
+ const manual=process.env.REGISTRATION_HOURS_RANGE;
+ const dates=requestedRegistrationDays(manual,stamp.slice(0,10));
+ const auth=new google.auth.GoogleAuth({credentials:JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON),scopes:['https://www.googleapis.com/auth/spreadsheets']});
+ const client=google.sheets({version:'v4',auth});
+ const {values,index}=await prepareSheet(client,id);
+ const pending=dates.filter(day=>manual||!index.has(day)||!Number.isSafeInteger(index.get(day).row[2]));
+ if(!pending.length){console.log('No registration days to collect.');return;}
+ const pool=createPartnerReportPool({account:process.env.LOG_ACCOUNT,password:process.env.LOG_PASSWORD,deadline:start.getTime()+245000});
+ const form=await pool.get(new URL('list',base).href);
+ const months=Object.values(Object.groupBy(pending,day=>day.slice(0,7)));
+ const totals=new Map();
+ await Promise.all(months.map(async days=>{
+  try{
+   const html=await pool.get(registrationUrl(days.at(-1),days[0]));
+   for(const [day,total] of parseKaidanRegistrationDays(html,days))totals.set(day,total);
+  }catch(error){console.warn('日別登録数を照合できませんでした。 '+safeFetchFailure(error));}
+ }));
+ const ranges=Array.from({length:Math.ceil(pending.length/10)},(_,i)=>pending.slice(i*10,i*10+10));
+ const results=await Promise.allSettled(ranges.map(async days=>{
+  const from=days[0],to=days.at(-1);
+  const html=await pool.get(cohortListUrl(form,from,to));
+  const selected=new Set(days);
+  const members=parseCohortMembers(html,from,to,false,stamp.slice(0,10),{includeRegistrationHour:true})
+   .filter(member=>selected.has(member.registered));
+  return registrationHours(days,members,totals);
+ }));
+ const records=results.flatMap(result=>result.status==='fulfilled'?result.value:[]);
+ await save(values,id,index,records,stamp);
+ const collected=new Set(records.map(row=>row.day));
+ const missing=pending.filter(day=>!collected.has(day));
+ console.log(JSON.stringify({registrationHours:{days:records.length,missing,verifiedTotals:records.filter(row=>row.total!==null).length}}));
+ if(missing.length)throw Error('一部の登録日の時刻を取得できませんでした。');
+}
+
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)main().catch(error=>{
+ console.error('Registration hours collection failed: '+safeFetchFailure(error));
+ process.exitCode=1;
+});

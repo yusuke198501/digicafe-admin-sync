@@ -123,6 +123,17 @@ export function parseKaidanMetrics(html, date) {
   return metricsForDate(cheerio.load(html),date,false);
 }
 
+export function parseKaidanRegistrationDays(html,days){
+ const $=cheerio.load(html);
+ return new Map(days.flatMap(iso=>{
+  const label=`${Number(iso.slice(5,7))}/${Number(iso.slice(8,10))}`;
+  try{
+   const {registrations}=metricsForDate($,{iso,display:iso.replaceAll('-','/'),label},true);
+   return Number.isSafeInteger(registrations)&&registrations>=0?[[iso,registrations]]:[];
+  }catch{return [];}
+ }));
+}
+
 export function parseKaidanMonth(html, endDate) {
   const $=cheerio.load(html);
   const [year,month,end]=endDate.split('-').map(Number);
