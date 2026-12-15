@@ -101,6 +101,14 @@ function blankPadded(row, length) {
   return Array.from({length}, (_, col) => row?.[col] ?? '');
 }
 
+function matchesValues(actual, expected) {
+  return blankPadded(actual,expected.length).every((value,col)=>
+    typeof value === 'number' && typeof expected[col] === 'number'
+      ? Math.abs(value-expected[col]) < 1e-12
+      : value === expected[col]
+  );
+}
+
 function valueCell(value) {
   if (value === '') return {};
   return {userEnteredValue: typeof value === 'number' ? {numberValue:value} : {stringValue:String(value)}};
@@ -136,15 +144,18 @@ async function readBook(api, spreadsheetId) {
     a1('operation','B6'), a1('operation','A10'), a1('ids','A2:B'),
     a1('details','A2:H'), a1('report','A1:AZ'), a1('monthly','A2:H'),
   ];
-  const {data} = await api.spreadsheets.values.batchGet({spreadsheetId,ranges,valueRenderOption:'UNFORMATTED_VALUE'});
+  const [{data},{data:metadata},{data:reportDefinitions}] = await Promise.all([
+    api.spreadsheets.values.batchGet({spreadsheetId,ranges,valueRenderOption:'UNFORMATTED_VALUE'}),
+    api.spreadsheets.get({
+      spreadsheetId,
+      ranges:[a1('operation','B6')],
+      fields:'spreadsheetId,sheets(data(rowData(values(note))))',
+    }),
+    api.spreadsheets.values.get({spreadsheetId,range:a1('report','A1:AZ'),valueRenderOption:'FORMULA'}),
+  ]);
   const [[status], [sql], configured, raw, report, monthly] = data.valueRanges.map(range=>range.values ?? []);
-  const {data:metadata} = await api.spreadsheets.get({
-    spreadsheetId,
-    ranges:[a1('operation','B6')],
-    fields:'spreadsheetId,sheets(data(rowData(values(note))))',
-  });
   const note = metadata.sheets[0]?.data?.[0]?.rowData?.[0]?.values?.[0]?.note ?? '';
-  return {status:status?.[0],sql:sql?.[0] ?? '',configured,raw,report,monthly,note};
+  return {status:status?.[0],sql:sql?.[0] ?? '',configured,raw,report,monthly,note,reportDefinitions:reportDefinitions.values ?? []};
 }
 
 function monthlyReportColumn(report, serial) {
@@ -190,10 +201,13 @@ function planImport(before, limits, roster, snapshot, month, hash, asOf) {
     requests.push(formatRange('monthly',index,index+1,0,1,'DATE','yyyy-mm'));
     requests.push(formatRange('monthly',index,index+1,5,2,'PERCENT','0.00%'));
   }
+  const reportWrites = [];
   if (reportColumn >= 0 && before.report.length > 2) {
-    const visible = before.report.slice(2).flatMap((r,i)=>r[3] ? [[i+2,stats.get(String(r[3]))]] : []);
-    requireCheck(visible.every(([,row])=>row), 'VISIBLE_REPORT_CHARACTER_MISMATCH');
-    requests.push(...groupWrites('report',visible,reportColumn));
+    before.report.slice(2).forEach((row,i)=>{
+      if (row[3]) reportWrites.push([i+2,stats.get(String(row[3]))]);
+    });
+    requireCheck(reportWrites.every(([,row])=>row), 'VISIBLE_REPORT_CHARACTER_MISMATCH');
+    requests.push(...groupWrites('report',reportWrites,reportColumn));
     requests.push(formatRange('report',2,before.report.length,reportColumn+2,2,'PERCENT','0.00%'));
   }
   const status = `${month} 自動取り込み　SQL取得 ${details.size}件／取込 ${details.size}件・返信 ${replies}件（${asOf} JST）`;
@@ -204,7 +218,7 @@ function planImport(before, limits, roster, snapshot, month, hash, asOf) {
       fields:'userEnteredValue,note',
     },
   };
-  return {requests, rawWrites, monthlyWrites, status, reportColumn, checkpoint};
+  return {requests, rawWrites, monthlyWrites, status, reportColumn, reportWrites, checkpoint};
 }
 
 function verifyImport(before, after, plan, month, count) {
@@ -215,13 +229,19 @@ function verifyImport(before, after, plan, month, count) {
     plan.rawWrites.every(([i,r])=>digest(blankPadded(after.raw[i-1],8))===digest(r)),
   'IMPORTED_ROWS_DO_NOT_MATCH_SQL');
   requireCheck(rowIndexForMonth(after.monthly,serial).length === plan.monthlyWrites.length &&
-    plan.monthlyWrites.every(([i,r])=>blankPadded(after.monthly[i-1],8).every((v,col)=>
-      typeof v === 'number' && typeof r[col] === 'number' ? Math.abs(v-r[col]) < 1e-12 : v === r[col]
-    )), 'IMPORTED_TOTALS_DO_NOT_MATCH_SQL');
+    plan.monthlyWrites.every(([i,row])=>matchesValues(after.monthly[i-1],row)), 'IMPORTED_TOTALS_DO_NOT_MATCH_SQL');
+  requireCheck(plan.reportWrites.every(([i,row])=>
+    matchesValues(after.report[i]?.slice(plan.reportColumn,plan.reportColumn+4),row)
+  ), 'VISIBLE_TOTALS_DO_NOT_MATCH_SQL');
   requireCheck(previousMonthsUnchanged(before.raw,after.raw,month) &&
     previousMonthsUnchanged(before.monthly,after.monthly,serial), 'HISTORICAL_MONTHS_CHANGED');
-  const withoutReportMonth = rows => rows.map(row=>row.filter((_,i)=>plan.reportColumn<0 || i<plan.reportColumn || i>=plan.reportColumn+4));
-  requireCheck(digest(withoutReportMonth(before.report)) === digest(withoutReportMonth(after.report)), 'HISTORICAL_VISIBLE_REPORT_CHANGED');
+  const withoutReportMonth = rows => rows.map(row=>{
+    const remaining = row.filter((_,i)=>plan.reportColumn<0 || i<plan.reportColumn || i>=plan.reportColumn+4);
+    while (remaining.at(-1) === '') remaining.pop();
+    return remaining;
+  });
+  requireCheck(digest(withoutReportMonth(before.reportDefinitions)) === digest(withoutReportMonth(after.reportDefinitions)),
+    'HISTORICAL_VISIBLE_REPORT_CHANGED');
 }
 
 async function main() {
@@ -246,7 +266,7 @@ async function main() {
   const roster = rosterFromSql(before.sql,before.configured,before.report);
   const asOf = new Date(Date.now()+9*60*60*1000).toISOString().slice(0,19).replace('T',' ');
   const month = asOf.slice(0,7);
-  const hash = digest([month,[...roster.keys()].sort()]);
+  const hash = digest([...roster.keys()].sort());
   if (before.note === checkpointName+':'+hash && process.env.VALIDATION_FORCE !== 'true') {
     console.log('No new character IDs for the active month.');
     return;
