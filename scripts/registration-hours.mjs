@@ -103,8 +103,13 @@ async function main(){
   }))];
   const leaveReport=await axios.get(leaveUrl(day),{timeout:22000,maxRedirects:0,headers:{'User-Agent':'Mozilla/5.0'}}).then(res=>{
    const c=cheerio.load(res.data);
-   const headers=c('table').toArray().map(table=>c(table).find('tr').first().children('td,th').map((_,el)=>c(el).text().trim()).get()).filter(row=>row.includes('ユーザID')).flat();
-   return {status:res.status,columns:headers};
+   const table=c('table').filter((_,el)=>c(el).find('tr').first().text().includes('退会理由')).first();
+   const rows=table.find('tr');
+   const headers=rows.first().children('td,th').map((_,el)=>c(el).text().trim()).get();
+   const dateIndex=headers.indexOf('登録日');
+   const dates=rows.slice(1).toArray().map(row=>c(row).children('td').eq(dateIndex).text().trim());
+   const dateShapes=[...new Set(dates.map(s=>s.replace(/\d/g,'#').replace(/[^\s:#年月日時分秒/-]/g,'?').slice(0,40)))];
+   return {status:res.status,columns:headers,rows:dates.length,dateShapes};
   }).catch(error=>({status:error.response?.status,code:error.code}));
   console.log(JSON.stringify({registrationProbe:{termOptions,clockMarkupShape:tokenized,defaults,modeOptions,detailsRoutes,leaveReport}}));
   return;
