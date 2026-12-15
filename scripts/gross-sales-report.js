@@ -49,6 +49,13 @@ function* datedPointReports(html, isoDate) {
 
 const isSpending=n=>Number.isSafeInteger(n)&&n<=0;
 
+export function parseSponsorSales(html,isoDate){
+  const values=[...datedPointReports(html,isoDate)].map(read=>read('売上','スポンサー決済'))
+    .filter(value=>Number.isSafeInteger(value)&&value>=0);
+  if(values.length!==1)throw Error('スポンサー決済の売上を確認できません。');
+  return values[0];
+}
+
 export function parseMalePointActivity(html, isoDate) {
   const matches = [];
   for(const read of datedPointReports(html,isoDate)){

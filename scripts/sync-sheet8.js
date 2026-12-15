@@ -351,18 +351,19 @@ export function cohortSalesUrl(date, scope = false, frm = '') {
 export function parseCohortSales(html, date, scope = false, frm = '') {
   return parseCohortSalesReport(html,new URL(cohortSalesUrl(date, scope, frm)).searchParams,{allowBlank:!!frm});
 }
-export function parseCohortSalesReport(html, expected, {allowBlank=false}={}){
+export function parseCohortSalesReport(html, expected, {allowBlank=false,unfilteredRegistration=false}={}){
   const $ = cheerio.load(html);
   const frm=expected.get('frm');
   const form = $('input[name="start"]').closest('form');
   if (form.length !== 1) throw new Error('登録月別課金の検索フォームがありません。');
   if (frm && (form.find('[name="frm"]').length!==1 || form.find('[name="frm"]').val()!==frm)) throw new Error('集客コードの検索条件が一致しません。');
-  for (const name of ['start','end','reg_start','reg_end']) {
+  const registration=!unfilteredRegistration;
+  for (const name of registration?['start','end','reg_start','reg_end']:['start','end']) {
     if (form.find(`input[name="${name}"]`).attr('value') !== expected.get(name)) throw new Error('登録月別課金の検索期間が一致しません。');
   }
-  for (const [name,value] of [['sex','0'],['reg_flg','1']]) {
-    if (form.find(`input[name="${name}"][value="${value}"][checked]`).length !== 1) throw new Error('男性・登録日考慮の条件が一致しません。');
-  }
+  if(form.find('input[name="sex"][value="0"][checked]').length!==1||
+   form.find('input[name="reg_flg"][value="1"][checked]').length!==Number(registration))
+   throw new Error('性別・登録日考慮の条件が一致しません。');
   const totals = [];
   for (const table of $('table').toArray()) {
     const rows = $(table).find('tr').toArray().map(r => $(r).children('th,td').toArray().map(c => compact($(c).text())));
