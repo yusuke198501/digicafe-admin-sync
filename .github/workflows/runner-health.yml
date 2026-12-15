@@ -146,7 +146,6 @@ jobs:
             $ = load(result.text);
             const counter = $('body').text().match(/Showing rows[\s\S]{0,70}?\(([\d,]+)\s+total\b/i);
             const count = Number((counter?.[1] || $('input[name="unlim_num_rows"]').first().val() || '').toString().replaceAll(',',''));
-            if (!count && /MySQL returned an empty result set|zero rows|結果は空でした/i.test($('body').text()) && !/SQL syntax|SQLSTATE/i.test($('body').text())) return [];
             safe(Number.isInteger(count) && count > 0 && count < 200000 && $('th').toArray().some(th=>$(th).text().trim().includes('data_month')), 'PHPADMIN_SELECT_RESULT_MISSING');
             const token = $('input[name="token"]').first().attr('value') || query.get('token');
             safe(token, 'PHPADMIN_EXPORT_TOKEN_MISSING');
@@ -218,20 +217,13 @@ jobs:
             }
           }
           async function main() {
-            if (!process.env.REPLY_EXTRACT_CONFIG) {
-              const service = JSON.parse(required('REPLY_GOOGLE_SERVICE_ACCOUNT'));
-              safe(service.type === 'service_account' && /^[a-z0-9._-]+@[a-z0-9-]+\.iam\.gserviceaccount\.com$/i.test(service.client_email), 'GOOGLE_ACCOUNT_UNAVAILABLE');
-              const wrapped = crypto.publicEncrypt({key:"-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAuM96LM2QNCcxPrXvigza\nmiehmSqXhYR55sbWeET9Zz9Rcdqra6yECrJC9gjRZy77qRsbph1qnCc31Hyalgjc\n/J5kE1X2FTvD4aJ1RxuhVNKZfbWWOuSnfWf9KvV+gWcHFn2c1l5nL5KF51fyDBl8\nHoj5DYzBuJM5h8+sqA4jhrn4dsKBpL4TQqXGVtfn+sxGu7p0yYeKe6zNsBhuV1O/\ncnpkK2I928ZdWJGWwsoZ+xUjhb/paUIzyTLMUF2cjOA9ZTRGMomcXX6fINXxdgaX\n+ekF+rrquwOm/qQiHF7YmNXHSA8B+5M7VLFzgql7dpjHauJ1dYSUitttcQ96GibK\nmQqnFp7HBSXaqY4OCKYLFsht70jMHLhkPKV2q3r4Zfbi1HHMCijM2crON/5b/j7W\nArrPw2mSLTV+uGVg/vWjBNKocS5FIw0MijNmpnKyLXXDMFWf2JI22GfQkFz/G0dN\nE/FDDy2n0rTK56JwbPSjsFRCsniyx3uQzX4H9wZJNRUdAgMBAAE=\n-----END PUBLIC KEY-----\n",padding:crypto.constants.RSA_PKCS1_OAEP_PADDING,oaepHash:'sha256'},Buffer.from(service.client_email));
-              console.log('VALIDATION_ACCOUNT_ENVELOPE=' + wrapped.toString('base64'));
-              return;
-            }
             const config = JSON.parse(required('REPLY_EXTRACT_CONFIG'));
             const ids = Array.isArray(config.ids) ? [...new Set(config.ids.map(String))] : [];
             safe(ids.length > 0 && ids.length <= 400 && ids.every(id => idPattern.test(id)), 'INVALID_FILTER');
             safe([config.close,config.active].every(month => monthPattern.test(month)), 'INVALID_PERIOD');
             const destination = await validationDestination(config.spreadsheetId);
             {
-              const asOf = config.asOf;
+              const asOf = new Date(Date.now()+9*60*60*1000).toISOString().slice(0,19).replace('T',' ');
               safe(datePattern.test(asOf) && asOf.startsWith(config.active + '-'), 'UNEXPECTED_DATABASE_DATE');
               const placeholders = ids.join(',');
               const through = "'" + asOf + "'";
@@ -264,6 +256,7 @@ jobs:
                 group.lines.push(recordLine(row, asOf));
                 if (row.first_reply_date !== null) group.replies++;
               }
+              safe(rowsByMonth.get(config.close).pairs.size > 0 && rowsByMonth.get(config.active).pairs.size > 0, 'INCOMPLETE_EXPORT');
               const batches = Object.fromEntries([...rowsByMonth].map(([month, group]) => [
                 month,{rows:group.pairs.size,replies:group.replies,csv:group.lines.join('\n')}
               ]));
