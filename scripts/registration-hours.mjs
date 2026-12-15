@@ -4,6 +4,9 @@ import {createPartnerReportPool,safeFetchFailure} from './partner-report-pool.js
 import {cohortListUrl,parseCohortMembers} from './user-retention.mjs';
 import {jstTimestamp,registrationUrl} from './sync-sheet8.js';
 import {parseKaidanRegistrationDays} from './kaidan-report.js';
+import axios from 'axios';
+import * as cheerio from 'cheerio';
+import {leaveUrl} from './voluntary-leaves.js';
 
 const base='https://log.digicafe.jp/partner/';
 const title='_男性登録時間帯';
@@ -26,15 +29,74 @@ export function requestedRegistrationDays(input,today){
 
 export function registrationHours(days,members,totals){
  const output=new Map(days.map(day=>[day,{day,total:totals.get(day)??null,members:0,unknown:0,hours:Array(24).fill(0)}]));
+ const seen=new Map();
  for(const member of members){
   const day=output.get(member.registered);
   if(!day)throw Error('登録日が集計期間外です。');
+  const key=member.registered+':'+member.id;
+  const prior=seen.get(key);
+  if(prior){
+   if(prior.registrationHour===null&&member.registrationHour!==null){
+    day.unknown--;
+    day.hours[member.registrationHour]++;
+    seen.set(key,member);
+   }else if(member.registrationHour!==null&&prior.registrationHour!==member.registrationHour){
+    throw Error('同一会員の登録時刻が明細間で一致しません。');
+   }
+   continue;
+  }
+  seen.set(key,member);
   day.members++;
   const hour=member.registrationHour;
   if(Number.isInteger(hour)&&hour>=0&&hour<24)day.hours[hour]++;
   else day.unknown++;
  }
  return [...output.values()];
+}
+
+export function parseDepartureRegistrations(html,from,to,selected){
+ const $=cheerio.load(html);
+ const form=$('input[name="start"]').closest('form');
+ if(form.length!==1||form.find('[name="start"]').val()!==from||form.find('[name="end"]').val()!==to||
+    form.find('[name="sex"][value="0"]:checked').length!==1||form.find('[name="is_create"]:checked').length)
+  throw Error('退会明細の集計条件が一致しません。');
+ const tables=$('table').toArray();
+ const compact=text=>text.replace(/\s/g,'');
+ const summary=tables.find(table=>compact($(table).find('tr').first().text())==='総数男性女性年認済課金者(男性のみ)');
+ const counts=summary&&$(summary).find('tr').eq(1).children('td,th').map((_,cell)=>compact($(cell).text()).replace(/人$/,'').replaceAll(',','')).get();
+ if(counts?.length!==5||!counts.every(value=>/^\d+$/.test(value))||counts[0]!==counts[1]||Number(counts[2])!==0)
+  throw Error('男性退会数を確認できません。');
+ const total=Number(counts[0]);
+ if(total===0)return [];
+ const table=tables.find(table=>$(table).find('tr').first().text().includes('退会理由'));
+ const lines=$(table).find('tr');
+ const headers=lines.first().children('td,th').map((_,cell)=>compact($(cell).text())).get();
+ const [idIndex,regIndex,leaveIndex,sexIndex]=['ユーザID','登録日','退会日','性別'].map(label=>headers.indexOf(label));
+ if([idIndex,regIndex,leaveIndex,sexIndex].includes(-1)||lines.length-1!==total)
+  throw Error('退会明細の列または件数が一致しません。');
+ const seen=new Set();
+ const clock=/^(\d{4}-\d\d-\d\d)\s+([01]\d|2[0-3]):[0-5]\d:[0-5]\d$/;
+ return lines.slice(1).toArray().flatMap(line=>{
+  const cells=$(line).children('td');
+  const id=$(cells[idIndex]).text().trim().match(/^\d+/)?.[0];
+  const left=$(cells[leaveIndex]).text().trim().match(clock);
+  const registered=$(cells[regIndex]).text().trim().match(clock);
+  if(!id||!left||left[1]<from||left[1]>to||$(cells[sexIndex]).text().trim()!=='男')
+   throw Error('退会明細の会員、性別、退会日時を確認できません。');
+  if(!registered||!selected.has(registered[1]))return [];
+  const key=registered[1]+':'+id;
+  if(seen.has(key))throw Error('退会明細に同日の会員が重複しています。');
+  seen.add(key);
+  return [{id,registered:registered[1],registrationHour:Number(registered[2])}];
+ });
+}
+
+async function departures(from,to,selected){
+ const url=new URL(leaveUrl(from));
+ url.searchParams.set('end',to);
+ url.searchParams.set('created_at_end',to);
+ const response=await axios.get(url.href,{timeout:30000,maxRedirects:0,headers:{'User-Agent':'Mozilla/5.0'}});
+ return parseDepartureRegistrations(response.data,from,to,selected);
 }
 
 async function prepareSheet(client,id){
@@ -91,6 +153,18 @@ async function main(){
  }));
  const ranges=Array.from({length:Math.ceil(pending.length/10)},(_,i)=>pending.slice(i*10,i*10+10));
  const unknownShapes=new Set();
+ const departed=[];
+ if(manual){
+  const selected=new Set(pending),today=stamp.slice(0,10);
+  const departureRanges=[];
+  for(let from=pending[0];from<=today;from=shift(from,7))departureRanges.push([from,shift(from,6)<today?shift(from,6):today]);
+  const reports=await Promise.allSettled(departureRanges.map(([from,to])=>departures(from,to,selected)));
+  for(const [i,report] of reports.entries()){
+   if(report.status==='fulfilled')departed.push(...report.value);
+   else console.warn('退会明細の登録日時を取得できませんでした。 '+departureRanges[i].join('〜')+' '+safeFetchFailure(report.reason));
+  }
+ }
+ let recovered=0,overage=0;
  const results=await Promise.allSettled(ranges.map(async days=>{
   const from=days[0],to=days.at(-1);
   const html=await pool.get(cohortListUrl(form,from,to));
@@ -100,14 +174,21 @@ async function main(){
    onUnknownRegistrationHour:shape=>{if(unknownShapes.size<4)unknownShapes.add(shape);},
   })
    .filter(member=>selected.has(member.registered));
-  return registrationHours(days,members,totals);
+  const origin=registrationHours(days,members,totals);
+  if(!departed.length)return origin;
+  const augmented=registrationHours(days,[...members,...departed.filter(member=>selected.has(member.registered))],totals);
+  return augmented.map((row,i)=>{
+   if(row.total===null||row.members>row.total){overage+=Number(row.total!==null);return origin[i];}
+   recovered+=row.members-row.unknown-(origin[i].members-origin[i].unknown);
+   return row;
+  });
  }));
  const records=results.flatMap(result=>result.status==='fulfilled'?result.value:[]);
  await save(values,id,index,records,stamp);
  const collected=new Set(records.map(row=>row.day));
  const missing=pending.filter(day=>!collected.has(day));
  const timed=records.reduce((sum,row)=>sum+row.members-row.unknown,0);
- console.log(JSON.stringify({registrationHours:{days:records.length,missing,timed,unknownShapes:[...unknownShapes],verifiedTotals:records.filter(row=>row.total!==null).length}}));
+ console.log(JSON.stringify({registrationHours:{days:records.length,missing,timed,unknownShapes:[...unknownShapes],verifiedTotals:records.filter(row=>row.total!==null).length,recovered,overage,matchedDays:records.filter(row=>row.total===row.members-row.unknown).length}}));
  if(missing.length)throw Error('一部の登録日の時刻を取得できませんでした。');
 }
 
