@@ -28,7 +28,7 @@ import { enablePointActivityColumns, enablePointBalanceColumns, storePaidSpendin
 import { parseMalePointBalance } from './male-point-balance.mjs';
 import {parseReceiveHours,parseReplyHours,prepareReceiveHours,recordReceiveHours} from './receive-hours.mjs';
 import {collectDailyPoints,pointHistoryDates,pointReportUrl,saveDailyPoints} from './daily-point-spending.mjs';
-import {saveGrossSales} from './gross-sales-snapshot.mjs';
+import {grossSalesHeader,saveGrossSales} from './gross-sales-snapshot.mjs';
 import { hourlyVoluntaryLeaves, fetchVoluntaryLeaves } from './voluntary-leaves.js';
 
 const BASE = 'https://log.digicafe.jp/partner/';
@@ -571,7 +571,7 @@ async function main() {
     return;
   }
   const gridWidth=metadata.data.sheets.find(s=>s.properties?.sheetId===1467610996).properties.gridProperties.columnCount;
-  const billingHeaders=gridWidth<80?[]:(await sheets.spreadsheets.values.get({spreadsheetId,range:`${SHEET}!CA1:${gridWidth>=82?'CD':'CB'}1`,valueRenderOption:'UNFORMATTED_VALUE'}).catch(()=>null))?.data.values?.[0]??[];
+  const billingHeaders=gridWidth<80?[]:(await sheets.spreadsheets.values.get({spreadsheetId,range:`${SHEET}!CA1:${gridWidth>=103?'CY':gridWidth>=82?'CD':'CB'}1`,valueRenderOption:'UNFORMATTED_VALUE'}).catch(()=>null))?.data.values?.[0]??[];
   const todayBillingEnabled=TODAY_BILLING_HEADERS.every((label,i)=>billingHeaders[i]===label);
   const monthBillingEnabled=todayBillingEnabled&&MONTH_BILLING_HEADERS.every((label,i)=>billingHeaders[i+2]===label);
   if (!finalSnapshot && timestamps.slice(-100).some(r => slot(String(r[0])) === slot(timestamp))) { await refreshCohortLoginCharts(sheets,spreadsheetId); await refreshGa4Chart(sheets,spreadsheetId); console.log('SKIPPED: snapshot for this 5-minute slot exists; charts refreshed'); return; }
@@ -773,21 +773,35 @@ async function main() {
     return false;
   });
   if(pointBalanceEnabled)row.push(...pointBalance);
-  const endColumn=pointBalanceEnabled?'CK':pointActivityEnabled?'CI':monthAgeEnabled?'CG':codeSnapshotEnabled?'CE':monthBillingEnabled?'CD':todayBillingEnabled?'CB':'BZ';
-  const result = finalSnapshot ? await saveFinalSnapshot(sheets,spreadsheetId,timestamps,row) : await sheets.spreadsheets.values.append({spreadsheetId,range:`${SHEET}!A:${endColumn}`,valueInputOption:'RAW',insertDataOption:'INSERT_ROWS',requestBody:{values:[row]}});
+  let gross;
+  try{gross=parseGrossSales(await ptHtml,{iso:date});}
+  catch(error){console.warn('WARNING: グロス売上は未取得です。 '+safeFetchFailure(error));}
+  const appendGross=gross!==undefined&&billingHeaders[24]===grossSalesHeader;
+  // Null cells are skipped by Sheets updates, preserving separately collected metrics.
+  const values=appendGross?[...row,...Array(102-row.length).fill(null),gross]:row;
+  const endColumn=appendGross?'CY':pointBalanceEnabled?'CK':pointActivityEnabled?'CI':monthAgeEnabled?'CG':codeSnapshotEnabled?'CE':monthBillingEnabled?'CD':todayBillingEnabled?'CB':'BZ';
+  const result = finalSnapshot ? await saveFinalSnapshot(sheets,spreadsheetId,timestamps,values) :
+    await sheets.spreadsheets.values.append({
+      spreadsheetId,range:`${SHEET}!A:${endColumn}`,valueInputOption:'RAW',insertDataOption:'INSERT_ROWS',
+      includeValuesInResponse:true,responseValueRenderOption:'UNFORMATTED_VALUE',requestBody:{values:[values]},
+    });
   const range = result.data.updates?.updatedRange;
   if (!range) throw new Error('追記結果の範囲がありません。');
-  const read = (await sheets.spreadsheets.values.get({spreadsheetId,range,valueRenderOption:'UNFORMATTED_VALUE'})).data.values;
-  const verified = read?.[0] ? [...read[0]] : [];
+  const read = result.data.updates.updatedData?.values??
+    (await sheets.spreadsheets.values.get({spreadsheetId,range,valueRenderOption:'UNFORMATTED_VALUE'})).data.values;
+  const verified = read?.[0]?.slice(0,row.length)??[];
   while (verified.length < row.length && row.slice(verified.length).every(v => v === '')) verified.push('');
   if (JSON.stringify(verified) !== JSON.stringify(row)) throw new Error('追記後の照合に失敗しました。');
   console.log(JSON.stringify({range,timestamp:row[0],fieldCount:row.length,boxFieldsAvailable:row.slice(33).map(v=>v!=='')}));
-  try{
-    const rowNumber=Number(range.match(/!A(\d+):/)?.[1]);
-    const gross=parseGrossSales(await ptHtml,{iso:date});
-    await saveGrossSales(sheets,spreadsheetId,gridWidth,[[rowNumber,gross]]);
+  if(gross!==undefined)try{
+    if(appendGross){
+      if(read?.[0]?.[102]!==gross)throw Error('グロス売上の追記後の照合に失敗しました。');
+    }else{
+      const rowNumber=Number(range.match(/!A(\d+):/)?.[1]);
+      await saveGrossSales(sheets,spreadsheetId,gridWidth,[[rowNumber,gross]]);
+    }
     console.log(JSON.stringify({grossSalesSaved:{timestamp,amount:gross}}));
-  }catch(error){console.warn('WARNING: グロス売上は未取得です。 '+safeFetchFailure(error));}
+  }catch(error){console.warn('WARNING: グロス売上を照合できません。 '+safeFetchFailure(error));}
   try{
     const rowNumber=Number(range.match(/!A(\d+):/)?.[1]);
     const verifiedSenderCohorts=paidSenderCohorts?.reduce((sum,count)=>sum+count,0)===row[3]?paidSenderCohorts:null;
