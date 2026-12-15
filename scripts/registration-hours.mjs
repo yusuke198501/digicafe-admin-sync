@@ -4,6 +4,7 @@ import {createPartnerReportPool,safeFetchFailure} from './partner-report-pool.js
 import {cohortListUrl,parseCohortMembers} from './user-retention.mjs';
 import {jstTimestamp,registrationUrl} from './sync-sheet8.js';
 import {parseKaidanRegistrationDays} from './kaidan-report.js';
+import * as cheerio from 'cheerio';
 
 const base='https://log.digicafe.jp/partner/';
 const title='_男性登録時間帯';
@@ -73,6 +74,26 @@ async function save(values,id,index,records,stamp){
 async function main(){
  const start=new Date(),stamp=jstTimestamp(start),id=process.env.SPREADSHEET_ID;
  const manual=process.env.REGISTRATION_HOURS_RANGE;
+ if(manual==='probe'){
+  const day=shift(stamp.slice(0,10),-1);
+  const pool=createPartnerReportPool({account:process.env.LOG_ACCOUNT,password:process.env.LOG_PASSWORD,deadline:start.getTime()+110000});
+  const form=await pool.get(new URL('list',base).href);
+  const report=await pool.get(registrationUrl(day));
+  const details=await pool.get(cohortListUrl(form,day,day));
+  const a=cheerio.load(report),b=cheerio.load(details);
+  const termOptions=a('[name="term"]').toArray().flatMap(el=>{
+   const tag=a(el);
+   return tag.is('select')?tag.find('option').map((_,option)=>({code:a(option).attr('value'),label:a(option).text().trim()})).get()
+    :[{code:tag.attr('value'),label:tag.parent('label').text().trim()}];
+  });
+  const table=b('table').filter((_,e)=>b(e).find('tr').first().text().includes('保持Pt')).first();
+  const rows=table.find('tr'),heads=rows.first().children('th,td').map((_,el)=>b(el).text().trim()).get();
+  const cell=rows.eq(1).children('td').eq(heads.indexOf('登録日時'));
+  const tokenized=(cell.html()??'').replace(/\d/g,'#').replace(/[^\s:#<>\/=a-zA-Z"'()年月日時分秒-]/g,'?')
+   .replace(/[A-Z0-9a-z_-]+/g,word=>['br','span','time','title'].includes(word)?word:'x').slice(0,120);
+  console.log(JSON.stringify({registrationProbe:{termOptions,clockMarkupShape:tokenized,cellAttributeNames:Object.keys(cell.get(0)?.attribs??{})}}));
+  return;
+ }
  const dates=requestedRegistrationDays(manual,stamp.slice(0,10));
  const auth=new google.auth.GoogleAuth({credentials:JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON),scopes:['https://www.googleapis.com/auth/spreadsheets']});
  const client=google.sheets({version:'v4',auth});
