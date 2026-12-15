@@ -184,6 +184,12 @@ async function reportSheet(){
 function jstNow(){return new Date(Date.now()+9*3600000).toISOString().slice(0,16).replace('T',' ');}
 async function run(){
  const at=jstNow(),latest=shift(at.slice(0,10),-2),specific=process.env.REPLY24_DAY;
+ if(specific==='mail-hour-probe'){
+  const mail=await openReader(2,process.env.DC_MAIL_DETAIL_MYSQL_USER,process.env.DC_MAIL_DETAIL_MYSQL_PASSWORD);
+  const columns=await mail("SELECT CONCAT(TABLE_NAME,'.',COLUMN_NAME) AS column_name_checked FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA='digicafe' AND TABLE_NAME IN ('mail_data','user_data') AND (LOWER(COLUMN_NAME) REGEXP 'sex|gender|flg|^uid$|^soushinn_date$') ORDER BY TABLE_NAME,ORDINAL_POSITION",'column_name_checked');
+  console.log(JSON.stringify({mailHourProbe:columns.flat().filter(value=>/^(mail_data|user_data)\.[a-zA-Z0-9_]+$/.test(value))}));
+  return;
+ }
  if(specific)need(parseDay(specific)>= '2026-12-01'&&specific<=latest,'report_day_is_not_complete');
  const ops=await openReader(1,process.env.DC_SEND_LOG_MYSQL_USER,process.env.DC_SEND_LOG_MYSQL_PASSWORD);
  const mail=await openReader(2,process.env.DC_MAIL_DETAIL_MYSQL_USER,process.env.DC_MAIL_DETAIL_MYSQL_PASSWORD);
