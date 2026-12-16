@@ -1,5 +1,5 @@
-name: 検証用 自動同報初回返信取込
-run-name: "検証用 自動同報初回返信取込（${{ inputs.trigger_source == 'cloud-scheduler' && '定期' || '手動' }}）"
+name: 本番 自動同報初回返信取込
+run-name: "本番 自動同報初回返信取込（${{ inputs.trigger_source == 'cloud-scheduler' && '定期' || '手動' }}）"
 
 on:
   workflow_dispatch:
@@ -46,7 +46,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Query and verify the validation workbook import
         env:
-          VALIDATION_REPLY_SPREADSHEET_ID: ${{ secrets.AUTO_REPLY_VALIDATION_SPREADSHEET_ID }}
+          PRODUCTION_REPLY_SPREADSHEET_ID: ${{ secrets.AUTO_REPLY_PRODUCTION_SPREADSHEET_ID }}
+          PRODUCTION_REPLY_SQL_TEMPLATE: ${{ secrets.AUTO_REPLY_PRODUCTION_SQL_TEMPLATE }}
           VALIDATION_FORCE: ${{ inputs.force == true && inputs.trigger_source != 'cloud-scheduler' }}
           REPLY_DB_HOST: ${{ secrets.DC_SEND_LOG_MYSQL_HOST }}
           REPLY_DB_USER: ${{ secrets.DC_MAIL_DETAIL_MYSQL_USER }}
@@ -56,5 +57,5 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $toolPath = Join-Path $env:RUNNER_TEMP ("validation-reply-tools-" + $env:GITHUB_RUN_ID + "-" + $env:GITHUB_RUN_ATTEMPT)
           $env:NODE_PATH = Join-Path $toolPath 'node_modules'
-          node scripts/sync-validation-replies.cjs
+          node scripts/sync-production-replies.cjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
