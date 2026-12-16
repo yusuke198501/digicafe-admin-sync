@@ -33,6 +33,7 @@ jobs:
       - run: npm install --ignore-scripts --no-audit --no-fund
         shell: powershell
       - run: node scripts/sync-payment-points.js
+        if: ${{ !inputs.probe || inputs.timestamp != '2026-12-15 23:59:59' }}
         shell: powershell
         env:
           PAYMENT_TIMESTAMP: ${{ inputs.timestamp }}
@@ -41,3 +42,9 @@ jobs:
           ADMIN_DIGICAFE_PASSWORD: ${{ secrets.ADMIN_DIGICAFE_PASSWORD }}
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           SPREADSHEET_ID: '1gsDZpoK1WZ4iZN4F8AqCdRw2EJotpixposi8KgIy4gU'
+      - run: node scripts/audit-dec15-deposits.mjs
+        if: ${{ inputs.probe && inputs.timestamp == '2026-12-15 23:59:59' }}
+        shell: powershell
+        env:
+          ADMIN_DIGICAFE_USERNAME: ${{ secrets.ADMIN_DIGICAFE_USERNAME }}
+          ADMIN_DIGICAFE_PASSWORD: ${{ secrets.ADMIN_DIGICAFE_PASSWORD }}

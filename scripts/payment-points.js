@@ -82,6 +82,9 @@ export async function fetchPaymentPoints(timestamp,username,password) {
   return (await fetchPaymentSummary(timestamp,username,password)).points;
 }
 export async function fetchPaymentSummary(timestamp,username,password) {
+  return withPaymentPages(timestamp,username,password,summarizePaymentPages);
+}
+export async function withPaymentPages(timestamp,username,password,read) {
   if(!username||!password)throw new Error('Payment credentials missing');
   let stage='login-form';
   try {
@@ -93,7 +96,7 @@ export async function fetchPaymentSummary(timestamp,username,password) {
   stage='login-submit';
   await client.post(new URL('login',BASE).href,new URLSearchParams({'signin[username]':username,'signin[password]':password,'signin[remember]':'on','signin[_csrf_token]':csrf}),{maxRedirects:0,validateStatus:s=>[200,301,302,303].includes(s)});
   stage='pagination';
-  return await summarizePaymentPages(async page=>{stage=`page-${page}`;if(Date.now()-start>75000)throw new Error('Payment collection timeout');return (await client.get(paymentUrl(timestamp.slice(0,10),page))).data;},timestamp.slice(0,10),timestamp);
+  return await read(async page=>{stage=`page-${page}`;if(Date.now()-start>75000)throw new Error('Payment collection timeout');return (await client.get(paymentUrl(timestamp.slice(0,10),page))).data;},timestamp.slice(0,10),timestamp);
   } catch(e) {
     const own=/^(Payment (?:authentication failed|date filter mismatch|table missing|pagination mismatch|pagination limit|rows incomplete|count mismatch|login form missing|collection timeout)|Invalid payment row|Payment row outside date|Unexpected payment filter|Payments changed during pagination|Duplicate payment across pages)$/.test(e.message);
     throw new Error(`Payment ${stage}: ${own?e.message:(e.response?.status?`HTTP ${Number(e.response.status)}`:'network request failed')}`);
