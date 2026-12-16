@@ -82,6 +82,9 @@ export async function fetchPaymentPoints(timestamp,username,password) {
   return (await fetchPaymentSummary(timestamp,username,password)).points;
 }
 export async function fetchPaymentSummary(timestamp,username,password) {
+  return withPaymentPages(timestamp,username,password,summarizePaymentPages);
+}
+async function withPaymentPages(timestamp,username,password,read) {
   if(!username||!password)throw new Error('Payment credentials missing');
   let stage='login-form';
   try {
@@ -93,9 +96,33 @@ export async function fetchPaymentSummary(timestamp,username,password) {
   stage='login-submit';
   await client.post(new URL('login',BASE).href,new URLSearchParams({'signin[username]':username,'signin[password]':password,'signin[remember]':'on','signin[_csrf_token]':csrf}),{maxRedirects:0,validateStatus:s=>[200,301,302,303].includes(s)});
   stage='pagination';
-  return await summarizePaymentPages(async page=>{stage=`page-${page}`;if(Date.now()-start>75000)throw new Error('Payment collection timeout');return (await client.get(paymentUrl(timestamp.slice(0,10),page))).data;},timestamp.slice(0,10),timestamp);
+  return await read(async page=>{stage=`page-${page}`;if(Date.now()-start>75000)throw new Error('Payment collection timeout');return (await client.get(paymentUrl(timestamp.slice(0,10),page))).data;},timestamp.slice(0,10),timestamp);
   } catch(e) {
     const own=/^(Payment (?:authentication failed|date filter mismatch|table missing|pagination mismatch|pagination limit|rows incomplete|count mismatch|login form missing|collection timeout)|Invalid payment row|Payment row outside date|Unexpected payment filter|Payments changed during pagination|Duplicate payment across pages)$/.test(e.message);
     throw new Error(`Payment ${stage}: ${own?e.message:(e.response?.status?`HTTP ${Number(e.response.status)}`:'network request failed')}`);
   }
+}
+
+export async function fetchDepositLedger(timestamp,username,password){
+ return withPaymentPages(timestamp,username,password,async(getPage,date)=>{
+  let expected,pages;
+  const entries=new Map();
+  for(let page=1;page<=(pages??1);page++){
+   const html=await getPage(page),parsed=parsePaymentPage(html,date,page);
+   if(page===1){expected=parsed.total;pages=parsed.pages;}
+   if(parsed.total!==expected||parsed.pages!==pages)throw Error('Payments changed during pagination');
+   const $=cheerio.load(html);
+   const rows=$('th.sf_admin_list_th_point').closest('table').find('tbody tr.sf_admin_row').toArray();
+   parsed.entries.forEach((entry,i)=>{
+    if(entries.has(entry.id))throw Error('Duplicate payment across pages');
+    if(!Number.isSafeInteger(entry.amount))throw Error('Invalid payment row');
+    const row=$(rows[i]),uid=row.find('.sf_admin_list_td_uid').text().trim();
+    if(!/^\d+$/.test(uid))throw Error('Invalid payment row');
+    entries.set(entry.id,{uid,stamp:entry.stamp,amount:entry.amount,
+     departed:/退会済み?|削除済み?/.test(row.find('.sf_admin_list_td_member').text())});
+   });
+  }
+  if(entries.size!==expected)throw Error('Payment count mismatch');
+  return [...entries.values()];
+ });
 }
