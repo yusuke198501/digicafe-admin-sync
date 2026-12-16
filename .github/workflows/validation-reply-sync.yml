@@ -1,10 +1,16 @@
 name: 検証用 自動同報初回返信取込
+run-name: "検証用 自動同報初回返信取込（${{ inputs.trigger_source == 'cloud-scheduler' && '定期' || '手動' }}）"
 
 on:
-  schedule:
-    - cron: '*/15 * * * *'
   workflow_dispatch:
     inputs:
+      trigger_source:
+        description: '起動元'
+        type: choice
+        options:
+          - manual
+          - cloud-scheduler
+        default: manual
       force:
         description: 'キャラIDに変更がなくても未確定の当月を再取得する'
         type: boolean
@@ -41,7 +47,7 @@ jobs:
       - name: Query and verify the validation workbook import
         env:
           VALIDATION_REPLY_SPREADSHEET_ID: ${{ secrets.AUTO_REPLY_VALIDATION_SPREADSHEET_ID }}
-          VALIDATION_FORCE: ${{ inputs.force == true }}
+          VALIDATION_FORCE: ${{ inputs.force == true && inputs.trigger_source != 'cloud-scheduler' }}
           REPLY_DB_HOST: ${{ secrets.DC_SEND_LOG_MYSQL_HOST }}
           REPLY_DB_USER: ${{ secrets.DC_MAIL_DETAIL_MYSQL_USER }}
           REPLY_DB_PASSWORD: ${{ secrets.DC_MAIL_DETAIL_MYSQL_PASSWORD }}
