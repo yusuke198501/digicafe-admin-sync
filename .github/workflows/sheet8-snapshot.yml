@@ -86,7 +86,7 @@ jobs:
     defaults:
       run:
         shell: powershell
-    timeout-minutes: 6
+    timeout-minutes: 9
     steps:
       - name: Verify dedicated PC
         run: |
@@ -102,6 +102,7 @@ jobs:
       - run: node --test scripts/acquisition-code-snapshot.test.mjs scripts/kaidan-report.test.js
       - run: node --test scripts/gross-sales-snapshot.test.mjs scripts/receive-hours.test.mjs
       - name: Record user retention and inactivity
+        id: user_retention
         if: ${{ inputs.user_analysis_only || (!inputs.forecast_setup && !inputs.fetch_diagnostics && !inputs.final_previous_day && !inputs.cohort_graph_setup && !inputs.full_snapshot && inputs.today_registration_probe_date == '' && !inputs.account_activity_only && inputs.receive_history_days == '' && inputs.point_history_range == '' && inputs.gross_sales_range == '' && inputs.registration_hours_range == '' && inputs.deposit_cohort_snapshot == '' && !inputs.box_activity_charts_only && !inputs.box_unread_probe && !inputs.ga4_probe && !inputs.payment_probe && !inputs.leave_probe) }}
         continue-on-error: ${{ !inputs.user_analysis_only }}
         env:
@@ -116,6 +117,23 @@ jobs:
           node --test scripts/user-retention.test.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/user-retention.mjs
+      - name: Record new member lifecycle by acquisition code
+        if: ${{ inputs.user_analysis_only || steps.user_retention.outcome == 'success' }}
+        continue-on-error: ${{ !inputs.user_analysis_only }}
+        env:
+          USER_ANALYSIS_ONLY: ${{ inputs.user_analysis_only }}
+          LOG_ACCOUNT: ${{ secrets.LOG_ACCOUNT }}
+          LOG_PASSWORD: ${{ secrets.LOG_PASSWORD }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          AUTO_REPLY_VALIDATION_SPREADSHEET_ID: ${{ secrets.AUTO_REPLY_VALIDATION_SPREADSHEET_ID }}
+          SPREADSHEET_ID: '1gsDZpoK1WZ4iZN4F8AqCdRw2EJotpixposi8KgIy4gU'
+        run: |
+          $jst = [DateTime]::UtcNow.AddHours(9)
+          if ($env:USER_ANALYSIS_ONLY -ne 'true' -and ($jst.Hour -ne 23 -or $jst.Minute -lt 50)) { exit 0 }
+          node --test scripts/new-member-flow.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/new-member-flow.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - run: node scripts/sync-sheet8.js
         id: snapshot
         if: ${{ !inputs.user_analysis_only && !inputs.fetch_diagnostics && !inputs.payment_probe && !inputs.box_unread_probe && inputs.today_registration_probe_date == '' && inputs.registration_hours_range == '' && inputs.deposit_cohort_snapshot == '' }}
@@ -210,5 +228,3 @@ jobs:
             $env:Path = (Join-Path $env:ProgramFiles 'GitHub CLI') + ';' + $env:Path
           }
           gh workflow run payment-points-sync.yml --repo $env:GITHUB_REPOSITORY --ref main --field "timestamp=$env:PAYMENT_TIMESTAMP" --field "probe=$env:PAYMENT_PROBE"
-
-
