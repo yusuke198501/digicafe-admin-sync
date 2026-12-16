@@ -18,7 +18,7 @@ async function ledger(getPage){
   const $=cheerio.load(html),table=$('th.sf_admin_list_th_point').closest('table');
   const headers=table.find('thead tr').first().children('th').map((_,el)=>$(el).text().trim()).get();
   const methodColumn=headers.findIndex(label=>/入金方法|決済方法|支払方法|方法|種別/.test(label));
-  const uidColumn=headers.findIndex(label=>/ユーザ|会員|^ID$/i.test(label));
+  const uidColumn=headers.findIndex(label=>/^(?:ユーザ(?:ー)?|会員)ID$/i.test(label.replace(/\s/g,'')));
   if(page===1)console.log(JSON.stringify({ledgerSchema:{headers,classes:table.find('tbody tr.sf_admin_row').first().children('td').map((_,el)=>$(el).attr('class')).get()}}));
   const rows=table.find('tbody tr.sf_admin_row').toArray();
   parsed.entries.forEach((entry,i)=>{
@@ -30,7 +30,9 @@ async function ledger(getPage){
     .map(href=>href.match(/\/(?:user|member)\/(\d+)(?:\/|$|\?)/i)?.[1]).find(Boolean);
    const uid=userLink??uidText.match(/^\s*(\d{4,})\b/)?.[1]??null;
    const method=(methodColumn<0?cells.filter('[class*="method"]'):cells.eq(methodColumn)).text().trim().slice(0,40);
-   entries.set(entry.id,{...entry,uid,method:method||'不明'});
+   const member=cells.filter('.sf_admin_list_td_member').text().trim();
+   const accountStatus=member.match(/退会済み?|削除済み?|利用停止|存在しない/)?.[0]??null;
+   entries.set(entry.id,{...entry,uid,method:method||'不明',accountStatus,memberLabelMissing:!member});
   });
  }
  if(entries.size!==expected)throw Error('Ledger row count differs from report');
@@ -70,7 +72,8 @@ function compare(entries,report){
   item.count++;item.amount+=row.amount;groups.set(row.method,item);
  }
  console.log(JSON.stringify({comparison:{label:report.label,unmatchedCount:unmatched.length,unmatchedAmount:sum(unmatched),
-  byMethod:Object.fromEntries(groups),unmatched:unmatched.slice(0,25).map(({stamp,method,amount})=>({time:stamp.slice(11,16),method,amount})),
+  unmatchedPayers:new Set(unmatched.map(entry=>entry.uid)).size,byMethod:Object.fromEntries(groups),
+  unmatched:unmatched.slice(0,25).map(({stamp,method,amount,accountStatus,memberLabelMissing})=>({time:stamp.slice(11,16),method,amount,accountStatus,memberLabelMissing})),
   affectedPayers:payerDifferences.length,payerDifferences:payerDifferences.slice(0,25)}}));
 }
 
