@@ -47,7 +47,7 @@ on:
         type: string
         default: ''
       deposit_cohort_snapshot:
-        description: 'Refresh registration-cohort deposits for a date (YYYY-MM-DD), or latest for today and yesterday'
+        description: 'Refresh registration-cohort deposits for a date, latest for today and yesterday, or YYYY-MM-DD:YYYY-MM-DD (up to 14 completed days)'
         type: string
         default: ''
       box_activity_charts_only:
