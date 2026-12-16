@@ -77,15 +77,21 @@ async function main(){
  const mode=process.env.DEPOSIT_COHORT_SNAPSHOT;
  const snapshot=process.env.DEPOSIT_SNAPSHOT_TIMESTAMP;
  const today=jstNow().slice(0,10);
+ const historical=mode?.includes(':');
+ const [from,to]=historical?mode.split(':'):[];
+ if(historical&&(!valid(from)||!valid(to)||from>to||to>=today||to>=shift(from,14)||mode!==from+':'+to))
+  throw Error('入金を集計する期間が不正です。');
  const day=!mode||mode==='latest'?today:mode;
  const snapshotDay=snapshot?.slice(0,10);
  const target=mode?day:snapshotDay;
- if(!valid(target)||target>today)throw Error('入金を集計する日付が不正です。');
- const dates=mode==='latest'?[shift(today,-1),today]:[target];
+ if(!historical&&(!valid(target)||target>today))throw Error('入金を集計する日付が不正です。');
+ const dates=historical?[]:mode==='latest'?[shift(today,-1),today]:[target];
+ if(historical)for(let date=from;date<=to;date=shift(date,1))dates.push(date);
  const fetchReport=async url=>(await axios.get(url,{timeout:28000,maxRedirects:0,headers:{'User-Agent':'Mozilla/5.0'}})).data;
- const pool=createPartnerReportPool({account:process.env.LOG_ACCOUNT,password:process.env.LOG_PASSWORD,size:2,deadline:Date.now()+95000});
- const rows=[];
+ const pool=createPartnerReportPool({account:process.env.LOG_ACCOUNT,password:process.env.LOG_PASSWORD,size:2,deadline:Date.now()+(historical?235000:95000)});
+ const rows=[],missing=[];
  for(const date of dates){
+  try{
   const [amounts,report]=await Promise.all([
    depositAmounts(fetchReport,date).catch(async error=>{
     if(date!==today)throw error;
@@ -97,9 +103,14 @@ async function main(){
   const current=jstNow();
   if(current.slice(0,10)!==today)throw Error('取得中に日付が変わりました。');
   rows.push({stamp:date===today?current:date+' 23:59:59',...amounts,sponsor,gross});
+  }catch(error){
+   if(!historical)throw error;
+   missing.push(date);
+  }
  }
  await saveRows(rows);
  for(const row of rows)console.log(JSON.stringify({depositCohorts:row}));
+ if(missing.length){console.warn(JSON.stringify({unavailableDates:missing}));process.exitCode=1;}
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
