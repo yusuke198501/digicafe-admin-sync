@@ -9,8 +9,8 @@ export function leaveUrl(date) {
   return url.href; // No is_create: registration date must not restrict departures.
 }
 
-export function parseVoluntaryLeaves(html, timestamp) {
-  const date = timestamp.slice(0, 10), $ = cheerio.load(html);
+export function parseMaleDepartureRows(html, date) {
+  const $ = cheerio.load(html);
   const compact = (s) => String(s).replace(/\s/g, '');
   const form = $('input[name="start"]').closest('form');
   if (form.length !== 1 || form.find('input[name="start"]').val() !== date
@@ -31,17 +31,22 @@ export function parseVoluntaryLeaves(html, timestamp) {
   const indexes = ['ユーザID', '退会日', '性別', '自or強'].map((label) => header.indexOf(label));
   if (indexes.some((i) => i < 0) || new Set(header).size !== header.length) throw new Error('退会明細の見出しが不正です。');
   if (rows.length !== total) throw new Error('退会明細と総数が一致しません。省略・ページ分割の可能性があります。');
-  let count = 0;
+  const registrationColumn=header.findIndex(label=>label==='登録日'||label==='登録日時');
   const ids = new Set();
-  for (const row of rows) {
+  return rows.map(row=>{
     const [idCol, dateCol, sexCol, typeCol] = indexes;
     const id = row[idCol]?.match(/^\d+/)?.[0], leftAt = row[dateCol];
     if (!id || ids.has(id) || row[sexCol] !== '男' || !['自主', '強制'].includes(row[typeCol])
       || !/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(leftAt) || leftAt.slice(0, 10) !== date) throw new Error('退会明細の日時・性別・重複を確認できません。');
     ids.add(id);
-    if (row[typeCol] === '自主' && leftAt <= timestamp) count++;
-  }
-  return count;
+    const registered=row[registrationColumn]?.match(/^(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})(?:日|\b)/);
+    const registrationDate=registered?`${registered[1]}-${registered[2].padStart(2,'0')}-${registered[3].padStart(2,'0')}`:null;
+    return {id,leftAt,registrationDate,voluntary:row[typeCol]==='自主'};
+  });
+}
+
+export function parseVoluntaryLeaves(html,timestamp){
+ return parseMaleDepartureRows(html,timestamp.slice(0,10)).filter(row=>row.voluntary&&row.leftAt<=timestamp).length;
 }
 
 export async function fetchVoluntaryLeaves(timestamp) {

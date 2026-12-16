@@ -1,10 +1,13 @@
 import {google} from 'googleapis';
 import {pathToFileURL} from 'node:url';
 import axios from 'axios';
+import * as cheerio from 'cheerio';
 import {cohortSalesUrl,parseCohortSalesReport} from './sync-sheet8.js';
 import {createPartnerReportPool,safeFetchFailure} from './partner-report-pool.js';
 import {pointReportUrl} from './daily-point-spending.mjs';
 import {parseGrossSales,parseSponsorSales} from './gross-sales-report.js';
+import {fetchDepositLedger} from './payment-points.js';
+import {leaveUrl,parseMaleDepartureRows} from './voluntary-leaves.js';
 
 const title='_登録時期別入金';
 const headers=['取得日時','新規入金額','既存入金額','スポンサー決済額','当月登録入金額','前月登録入金額'];
@@ -34,20 +37,77 @@ async function depositAmounts(fetch,day){
    }else{
     url.searchParams.delete('reg_flg');
    }
-   const [,amount]=parseCohortSalesReport(await fetch(url.href),url.searchParams,{allowBlank:true,unfilteredRegistration:!registration});
+   const html=await fetch(url.href);
+   const [payers,amount]=parseCohortSalesReport(html,url.searchParams,{allowBlank:true,unfilteredRegistration:!registration});
    if(!Number.isSafeInteger(amount)||amount<0)throw Error('入金額を確認できません。');
-   return amount;
+   return {amount,payers,html};
   }catch(error){
-   console.warn(`入金集計 ${date} ${['当月','前月','既存','全体'][index]}: ${failureReason(error)}`);
+   console.warn(`入金集計 ${day} ${['当月','前月','既存','全体'][index]}: ${failureReason(error)}`);
    throw error;
   }
  };
- const [currentMonth,previousMonth]=await Promise.all(scopes.slice(0,2).map(readScope));
- const [existing,total]=await Promise.all(scopes.slice(2).map((scope,i)=>readScope(scope,i+2)));
+ const [{amount:currentMonth},{amount:previousMonth}]=await Promise.all(scopes.slice(0,2).map(readScope));
+ const [{amount:existing},report]=await Promise.all(scopes.slice(2).map((scope,i)=>readScope(scope,i+2)));
+ const total=report.amount;
  const recent=currentMonth+previousMonth;
  if(recent+existing!==total)
   throw Error('当月・前月・既存の合計が入金集計と一致しません。');
- return {recent,existing,total,currentMonth,previousMonth};
+ return {amounts:{recent,existing,total,currentMonth,previousMonth},report};
+}
+
+function listedPayers({html,payers,amount}){
+ const $=cheerio.load(html);
+ const grid=$('table').filter((_,table)=>$(table).find('tr').first().children('th,td').first().text().trim()==='ユーザID');
+ if(grid.length>1||(!grid.length&&payers>0))throw Error('課金レポートの明細が確認できません。');
+ const ids=new Set();
+ let sum=0;
+ for(const row of grid.find('tr').slice(1).toArray()){
+  const cells=$(row).children('th,td'),id=cells.eq(0).text().trim();
+  const paid=cells.eq(1).text().replace(/[\s,¥￥円]/g,'');
+  if(!/^\d+$/.test(id)||ids.has(id)||!/^\d+$/.test(paid))throw Error('課金レポートの明細が不正です。');
+  ids.add(id);
+  sum+=Number(paid);
+ }
+ if(ids.size!==payers||sum!==amount)throw Error('課金レポートの件数か金額が一致しません。');
+ return ids;
+}
+
+export function includeDepartedDeposits(amounts,day,payments,departures){
+ const {currentStart,first}=registrationSplit(day);
+ const byId=new Map(departures.map(record=>[record.id,record]));
+ const additions={currentMonth:0,previousMonth:0,existing:0};
+ for(const payment of payments){
+  const record=byId.get(payment.uid);
+  if(!record||!valid(record.registrationDate)||record.registrationDate>day||record.leftAt.slice(0,16)<payment.stamp.slice(0,16))
+   throw Error('退会者の入金日と登録日を確認できません。');
+  const group=record.registrationDate>=currentStart?'currentMonth':record.registrationDate>=first?'previousMonth':'existing';
+  additions[group]+=payment.amount;
+ }
+ const currentMonth=amounts.currentMonth+additions.currentMonth;
+ const previousMonth=amounts.previousMonth+additions.previousMonth;
+ const existing=amounts.existing+additions.existing;
+ const recent=currentMonth+previousMonth;
+ return {...amounts,existing,recent,total:existing+recent,currentMonth,previousMonth};
+}
+
+async function reconcileDeposits({amounts,report},ledger,day,today,fetchDepartures){
+ const ledgerTotal=ledger.reduce((sum,payment)=>sum+payment.amount,0);
+ const departed=ledger.filter(payment=>payment.departed);
+ if(!departed.length)return amounts;
+ const active=listedPayers(report);
+ const missing=departed.filter(payment=>!active.has(payment.uid));
+ if(!missing.length)return amounts;
+ const pending=new Set(missing.map(payment=>payment.uid)),departures=[];
+ for(let date=day;date<=today&&pending.size;date=shift(date,1)){
+  for(const row of await fetchDepartures(date)){
+   if(pending.delete(row.id))departures.push(row);
+  }
+ }
+ const corrected=includeDepartedDeposits(amounts,day,missing,departures);
+ if(corrected.total>ledgerTotal)throw Error('退会者を含む金額が入金明細を超えています。');
+ console.log(JSON.stringify({departedDeposits:{date,transactions:missing.length,payers:departures.length,
+  restored:corrected.total-amounts.total,matchedLedger:corrected.total===ledgerTotal}}));
+ return corrected;
 }
 
 async function saveRows(records){
@@ -98,18 +158,25 @@ async function main(){
  const dates=historical?[]:mode==='latest'?[shift(today,-1),today]:[target];
  if(historical)for(let date=from;date<=to;date=shift(date,1))dates.push(date);
  const fetchReport=async url=>(await axios.get(url,{timeout:28000,maxRedirects:0,headers:{'User-Agent':'Mozilla/5.0'}})).data;
+ const departureDays=new Map();
+ const fetchDepartures=date=>{
+  if(!departureDays.has(date))departureDays.set(date,fetchReport(leaveUrl(date)).then(html=>parseMaleDepartureRows(html,date)));
+  return departureDays.get(date);
+ };
  const pool=createPartnerReportPool({account:process.env.LOG_ACCOUNT,password:process.env.LOG_PASSWORD,size:2,deadline:Date.now()+(historical?235000:95000)});
  const rows=[],missing=[];
  for(const date of dates){
   try{
-   const [amounts,report]=await Promise.all([
+   const [deposits,report,ledger]=await Promise.all([
     depositAmounts(fetchReport,date).catch(async error=>{
      if(date!==today)throw error;
      return depositAmounts(fetchReport,date);
     }),
     pool.get(pointReportUrl('https://log.digicafe.jp/partner/',date)),
+    fetchDepositLedger(date+' 23:59:59',process.env.ADMIN_DIGICAFE_USERNAME,process.env.ADMIN_DIGICAFE_PASSWORD),
    ]);
    const sponsor=parseSponsorSales(report,date),gross=parseGrossSales(report,{iso:date});
+   const amounts=await reconcileDeposits(deposits,ledger,date,today,fetchDepartures);
    const current=jstNow();
    if(current.slice(0,10)!==today)throw Error('取得中に日付が変わりました。');
    rows.push({stamp:date===today?current:date+' 23:59:59',...amounts,sponsor,gross});
