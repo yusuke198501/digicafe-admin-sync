@@ -11,7 +11,7 @@ const tabs = {
 };
 const idPattern = /^[1-9][0-9]{0,14}$/;
 const timePattern = /^20\d\d-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d{1,6})?$/;
-const checkpointName = 'validation-reply-import-v1';
+const checkpointName = 'validation-reply-import-v2';
 const idFilter = /SOUSHINN_UID IN \(([1-9]\d*(?:,[1-9]\d*)*)\)/;
 const dateFilter = /AND SOUSHINN_DATE >= '(20\d\d-\d\d-\d\d) 00:00:00'\s+AND SOUSHINN_DATE <\s+'(20\d\d-\d\d-\d\d 00:00:00)'/;
 const replyAfterSend = 'AND a.SOUSHINN_DATE > fs.first_send_date';
@@ -23,6 +23,23 @@ function requireCheck(condition, code) {
 
 function digest(value) {
   return crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
+}
+
+function refreshReason({note, status}, ids, day, force = false) {
+  if (force) return 'forced';
+  const saved = note.match(/^validation-reply-import-v2:(\d{4}-\d{2}-\d{2}):([\d,]+)$/);
+  if (saved) {
+    const previousIds = new Set(saved[2].split(','));
+    if (ids.some(id => !previousIds.has(id))) return 'added';
+    return saved[1] === day ? null : 'daily';
+  }
+  const legacy = note.match(/^validation-reply-import-v1:([a-f0-9]{64})$/);
+  if (legacy) {
+    if (legacy[1] !== digest(ids)) return 'changed';
+    const lastDay = status?.match(/（(\d{4}-\d{2}-\d{2}) \d{2}:\d{2}:\d{2} JST）$/)?.[1];
+    return lastDay === day ? null : 'daily';
+  }
+  return 'initial';
 }
 
 function rosterFromSql(sql, configured, display) {
@@ -166,7 +183,7 @@ function monthlyReportColumn(report, serial) {
   return column;
 }
 
-function planImport(before, limits, roster, snapshot, month, hash, asOf) {
+function planImport(before, limits, roster, snapshot, month, nextNote, asOf) {
   const {details,stats,replies} = snapshot;
   const serial = sheetSerial(month + '-01');
   const reportColumn = monthlyReportColumn(before.report,serial);
@@ -214,7 +231,7 @@ function planImport(before, limits, roster, snapshot, month, hash, asOf) {
   const checkpoint = {
     updateCells:{
       start:{sheetId:tabs.operation[0],rowIndex:5,columnIndex:1},
-      rows:[{values:[{userEnteredValue:{stringValue:status},note:checkpointName+':'+hash}]}],
+      rows:[{values:[{userEnteredValue:{stringValue:status},note:nextNote}]}],
       fields:'userEnteredValue,note',
     },
   };
@@ -265,10 +282,12 @@ async function main() {
   const before = await readBook(api,spreadsheetId);
   const roster = rosterFromSql(before.sql,before.configured,before.report);
   const asOf = new Date(Date.now()+9*60*60*1000).toISOString().slice(0,19).replace('T',' ');
+  const day = asOf.slice(0,10);
   const month = asOf.slice(0,7);
-  const hash = digest([...roster.keys()].sort());
-  if (before.note === checkpointName+':'+hash && process.env.VALIDATION_FORCE !== 'true') {
-    console.log('No new character IDs for the active month.');
+  const ids = [...roster.keys()].sort();
+  const reason = refreshReason(before,ids,day,process.env.VALIDATION_FORCE === 'true');
+  if (!reason) {
+    console.log('No character IDs added after the daily JST refresh.');
     return;
   }
   const serial = sheetSerial(month+'-01');
@@ -280,7 +299,8 @@ async function main() {
   // SQL date and reply cutoffs are captured once before the SELECT and CSV export.
   const result = await exportPhpMyAdmin(sql);
   const snapshot = parseSnapshot(result,roster,month,asOf);
-  const plan = planImport(before,limits,roster,snapshot,month,hash,asOf);
+  const nextNote = `${checkpointName}:${day}:${ids.join(',')}`;
+  const plan = planImport(before,limits,roster,snapshot,month,nextNote,asOf);
   const latest = await readBook(api,spreadsheetId);
   requireCheck(digest(before)===digest(latest), 'VALIDATION_CHANGED_DURING_QUERY');
   await api.spreadsheets.batchUpdate({spreadsheetId,requestBody:{requests:plan.requests}});
@@ -288,7 +308,8 @@ async function main() {
   verifyImport(before,after,plan,month,result.count);
   await api.spreadsheets.batchUpdate({spreadsheetId,requestBody:{requests:[plan.checkpoint]}});
   const completed = await readBook(api,spreadsheetId);
-  requireCheck(completed.status === plan.status && completed.note === checkpointName+':'+hash, 'IMPORT_STATUS_NOT_SAVED');
+  requireCheck(completed.status === plan.status && completed.note === nextNote, 'IMPORT_STATUS_NOT_SAVED');
+  console.log(`Refresh reason: ${reason}`);
   console.log('Verified SQL row count, imported details, and unchanged historical periods.');
 }
 
@@ -299,4 +320,4 @@ if (require.main === module) main().catch(error=>{
   process.exitCode = 1;
 });
 
-module.exports = {activeMonthSql,rosterFromSql,parseSnapshot,planImport,verifyImport};
+module.exports = {activeMonthSql,rosterFromSql,parseSnapshot,planImport,verifyImport,refreshReason};
