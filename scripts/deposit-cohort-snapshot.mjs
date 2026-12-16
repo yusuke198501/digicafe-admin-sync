@@ -90,7 +90,7 @@ export function includeDepartedDeposits(amounts,day,payments,departures){
  return {...amounts,existing,recent,total:existing+recent,currentMonth,previousMonth};
 }
 
-async function reconcileDeposits({amounts,report},ledger,day,today,fetchDepartures){
+export async function reconcileDeposits({amounts,report},ledger,day,today,fetchDepartures){
  const ledgerTotal=ledger.reduce((sum,payment)=>sum+payment.amount,0);
  const departed=ledger.filter(payment=>payment.departed);
  if(!departed.length)return amounts;
@@ -105,7 +105,7 @@ async function reconcileDeposits({amounts,report},ledger,day,today,fetchDepartur
  }
  const corrected=includeDepartedDeposits(amounts,day,missing,departures);
  if(corrected.total>ledgerTotal)throw Error('退会者を含む金額が入金明細を超えています。');
- console.log(JSON.stringify({departedDeposits:{date,transactions:missing.length,payers:departures.length,
+ console.log(JSON.stringify({departedDeposits:{date:day,transactions:missing.length,payers:departures.length,
   restored:corrected.total-amounts.total,matchedLedger:corrected.total===ledgerTotal}}));
  return corrected;
 }

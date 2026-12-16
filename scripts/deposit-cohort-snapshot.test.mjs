@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {includeDepartedDeposits} from './deposit-cohort-snapshot.mjs';
+import {includeDepartedDeposits,reconcileDeposits} from './deposit-cohort-snapshot.mjs';
 
 test('restores deposits using the registration month relative to the payment date',()=>{
  const amounts={currentMonth:247880,previousMonth:161980,existing:1053350,recent:409860,total:1463210};
@@ -16,4 +16,18 @@ test('restores deposits using the registration month relative to the payment dat
  assert.equal(other.previousMonth,162980);
  assert.equal(other.existing,1055350);
  assert.throws(()=>includeDepartedDeposits(amounts,'2026-12-15',payments,[]));
+});
+
+test('reconciles ledger entries through a later departure report without duplicate charges',async()=>{
+ const day='2026-12-15',today='2026-12-16';
+ const amounts={currentMonth:500,previousMonth:0,existing:0,recent:500,total:500};
+ const report={payers:1,amount:500,html:'<table><tr><th>ユーザID</th><th>金額</th></tr><tr><td>11</td><td>500</td></tr></table>'};
+ const ledger=[
+  {uid:'11',stamp:day+' 09:00:00',amount:500,departed:true},
+  {uid:'12',stamp:day+' 10:00:00',amount:700,departed:true},
+ ];
+ const restored=await reconcileDeposits({amounts,report},ledger,day,today,async date=>
+  date===today?[{id:'12',registrationDate:'2026-12-14',leftAt:today+' 14:03:15'}]:[]);
+ assert.equal(restored.currentMonth,1200);
+ assert.equal(restored.total,1200);
 });
