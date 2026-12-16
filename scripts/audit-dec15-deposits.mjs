@@ -2,6 +2,7 @@ import axios from 'axios';
 import * as cheerio from 'cheerio';
 import {parsePaymentPage,withPaymentPages} from './payment-points.js';
 import {cohortSalesUrl,parseCohortSalesReport} from './sync-sheet8.js';
+import {leaveUrl} from './voluntary-leaves.js';
 
 const day='2026-12-15',timestamp=day+' 23:59:59';
 const numberText=text=>text.replace(/[\s,¥￥円]/g,'').trim();
@@ -75,6 +76,21 @@ function compare(entries,report){
   unmatchedPayers:new Set(unmatched.map(entry=>entry.uid)).size,byMethod:Object.fromEntries(groups),
   unmatched:unmatched.slice(0,25).map(({stamp,method,amount,accountStatus,memberLabelMissing})=>({time:stamp.slice(11,16),method,amount,accountStatus,memberLabelMissing})),
   affectedPayers:payerDifferences.length,payerDifferences:payerDifferences.slice(0,25)}}));
+ return new Set(unmatched.map(row=>row.uid));
+}
+
+async function checkDepartures(date,ids){
+ const html=(await axios.get(leaveUrl(date),{timeout:25000,maxRedirects:0,headers:{'User-Agent':'Mozilla/5.0'}})).data;
+ const $=cheerio.load(html);
+ const table=$('table').filter((_,el)=>$(el).find('tr').first().children('th,td').toArray().some(cell=>$(cell).text().trim()==='自or強'));
+ const header=table.find('tr').first().children('th,td').map((_,el)=>$(el).text().trim()).get();
+ const idIndex=header.indexOf('ユーザID'),regIndex=header.findIndex(label=>/^登録(?:日|日時)$/.test(label));
+ const matches=table.find('tr').slice(1).toArray().flatMap(row=>{
+  const cells=$(row).children('td'),uid=cells.eq(idIndex).text().trim().match(/^\d+/)?.[0];
+  if(!ids.has(uid))return [];
+  return [{registered:regIndex<0?null:cells.eq(regIndex).text().trim(),leftAt:cells.eq(header.indexOf('退会日')).text().trim(),status:cells.eq(header.indexOf('自or強')).text().trim(),sex:cells.eq(header.indexOf('性別')).text().trim()}];
+ });
+ console.log(JSON.stringify({departureLookup:{date,header,matches}}));
 }
 
 try{
@@ -83,7 +99,10 @@ try{
  for(const [label,range] of [['male',null],['legacyRecent',['2026-11-01',day]],['current',['2026-12-01',day]],['second',['2026-11-01','2026-11-30']],['existing',['1900-01-01','2026-10-31']]]){
   try{
    const result=await report(label,range);
-   if(label==='male'&&result.complete&&entries.every(row=>row.uid))compare(entries,result);
+   if(label==='male'&&result.complete&&entries.every(row=>row.uid)){
+    const ids=compare(entries,result);
+    for(const date of [day,'2026-12-16'])await checkDepartures(date,ids);
+   }
   }catch(error){
    console.log(JSON.stringify({reportError:{label,reason:/^[ぁ-んァ-ン一-龯・、。]+$/.test(error.message)?error.message:error.response?.status??error.code??'validation'}}));
   }
