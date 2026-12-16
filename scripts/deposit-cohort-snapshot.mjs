@@ -90,12 +90,12 @@ export function includeDepartedDeposits(amounts,day,payments,departures){
  return {...amounts,existing,recent,total:existing+recent,currentMonth,previousMonth};
 }
 
-async function reconcileDeposits({amounts,report},day,today,memberGross,fetchDepartures){
- if(memberGross<=amounts.total)return amounts;
- const ledger=await fetchDepositLedger(day+' 23:59:59',process.env.ADMIN_DIGICAFE_USERNAME,process.env.ADMIN_DIGICAFE_PASSWORD);
+async function reconcileDeposits({amounts,report},ledger,day,today,fetchDepartures){
  const ledgerTotal=ledger.reduce((sum,payment)=>sum+payment.amount,0);
+ const departed=ledger.filter(payment=>payment.departed);
+ if(!departed.length)return amounts;
  const active=listedPayers(report);
- const missing=ledger.filter(payment=>payment.departed&&!active.has(payment.uid));
+ const missing=departed.filter(payment=>!active.has(payment.uid));
  if(!missing.length)return amounts;
  const pending=new Set(missing.map(payment=>payment.uid)),departures=[];
  for(let date=day;date<=today&&pending.size;date=shift(date,1)){
@@ -167,15 +167,16 @@ async function main(){
  const rows=[],missing=[];
  for(const date of dates){
   try{
-   const [deposits,report]=await Promise.all([
+   const [deposits,report,ledger]=await Promise.all([
     depositAmounts(fetchReport,date).catch(async error=>{
      if(date!==today)throw error;
      return depositAmounts(fetchReport,date);
     }),
     pool.get(pointReportUrl('https://log.digicafe.jp/partner/',date)),
+    fetchDepositLedger(date+' 23:59:59',process.env.ADMIN_DIGICAFE_USERNAME,process.env.ADMIN_DIGICAFE_PASSWORD),
    ]);
    const sponsor=parseSponsorSales(report,date),gross=parseGrossSales(report,{iso:date});
-   const amounts=await reconcileDeposits(deposits,date,today,gross-sponsor,fetchDepartures);
+   const amounts=await reconcileDeposits(deposits,ledger,date,today,fetchDepartures);
    const current=jstNow();
    if(current.slice(0,10)!==today)throw Error('取得中に日付が変わりました。');
    rows.push({stamp:date===today?current:date+' 23:59:59',...amounts,sponsor,gross});
