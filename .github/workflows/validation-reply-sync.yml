@@ -2,7 +2,7 @@ name: 検証用 自動同報初回返信取込
 
 on:
   schedule:
-    - cron: '7,22,37,52 * * * *'
+    - cron: '*/15 * * * *'
   workflow_dispatch:
     inputs:
       force:
