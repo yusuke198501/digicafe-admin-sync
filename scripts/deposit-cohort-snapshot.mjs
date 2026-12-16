@@ -2,7 +2,7 @@ import {google} from 'googleapis';
 import {pathToFileURL} from 'node:url';
 import axios from 'axios';
 import {cohortSalesUrl,parseCohortSalesReport} from './sync-sheet8.js';
-import {createPartnerReportPool} from './partner-report-pool.js';
+import {createPartnerReportPool,safeFetchFailure} from './partner-report-pool.js';
 import {pointReportUrl} from './daily-point-spending.mjs';
 import {parseGrossSales,parseSponsorSales} from './gross-sales-report.js';
 
@@ -11,6 +11,7 @@ const headers=['取得日時','新規入金額','既存入金額','スポンサ�
 const shift=(day,n)=>new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
 const valid=day=>/^\d{4}-\d\d-\d\d$/.test(day)&&Number.isFinite(Date.parse(day))&&shift(day,0)===day;
 const jstNow=()=>new Date(Date.now()+9*3600000).toISOString().slice(0,19).replace('T',' ');
+const failureReason=error=>/^[ぁ-んァ-ン一-龯・、。]+$/.test(error?.message??'')?error.message:safeFetchFailure(error);
 
 export function registrationSplit(day){
  const month=new Date(day+'T00:00:00Z');
@@ -24,7 +25,8 @@ export function registrationSplit(day){
 async function depositAmounts(fetch,day){
  const {first,before,currentStart,previousEnd}=registrationSplit(day);
  const scopes=[[currentStart,day],[first,previousEnd],['1900-01-01',before],null];
- const [currentMonth,previousMonth,existing,total]=await Promise.all(scopes.map(async registration=>{
+ const readScope=async(registration,index)=>{
+  try{
    const url=new URL(cohortSalesUrl(day));
    if(registration){
     url.searchParams.set('reg_start',registration[0]);
@@ -35,7 +37,13 @@ async function depositAmounts(fetch,day){
    const [,amount]=parseCohortSalesReport(await fetch(url.href),url.searchParams,{allowBlank:true,unfilteredRegistration:!registration});
    if(!Number.isSafeInteger(amount)||amount<0)throw Error('入金額を確認できません。');
    return amount;
- }));
+  }catch(error){
+   console.warn(`入金集計 ${date} ${['当月','前月','既存','全体'][index]}: ${failureReason(error)}`);
+   throw error;
+  }
+ };
+ const [currentMonth,previousMonth]=await Promise.all(scopes.slice(0,2).map(readScope));
+ const [existing,total]=await Promise.all(scopes.slice(2).map((scope,i)=>readScope(scope,i+2)));
  const recent=currentMonth+previousMonth;
  if(recent+existing!==total)
   throw Error('当月・前月・既存の合計が入金集計と一致しません。');
@@ -107,6 +115,7 @@ async function main(){
    rows.push({stamp:date===today?current:date+' 23:59:59',...amounts,sponsor,gross});
   }catch(error){
    if(!historical)throw error;
+   console.warn(`登録時期別入金 ${date}: ${failureReason(error)}`);
    missing.push(date);
   }
  }
@@ -117,7 +126,7 @@ async function main(){
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  try{await main();}catch(error){
-  console.error('登録時期別入金を保存できませんでした。 '+(/^[ぁ-んァ-ン一-龯・。]+$/.test(error.message)?error.message:'取得または照合に失敗しました。'));
+  console.error('登録時期別入金を保存できませんでした。 '+failureReason(error));
   process.exitCode=1;
  }
 }
