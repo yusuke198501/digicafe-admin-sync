@@ -17,7 +17,7 @@ async function main(){
  const table=list('table').filter((_,e)=>list(e).find('tr').first().text().includes('保持Pt'));
  const headers=table.find('tr').first().children('th,td').map((_,c)=>list(c).text().trim()).get();
  const emptySend=members.filter(({send})=>!send).length;
- console.log(JSON.stringify({sendLabels:form.find('[name="is_sent"],[name="sent_count_max"],[name="from_member_id"]').toArray().map(e=>[e.attribs.name,e.attribs.value??'',$(e).closest('tr').find('th,label').map((_,label)=>$(label).text().trim()).get()]),searchLabels:form.find('[name="search"] option').map((_,e)=>[e.attribs.value,$(e).text().trim()]).get()}));
+ console.log(JSON.stringify({sendLabels:form.find('[name="is_sent"],[name="sent_count_max"],[name="from_member_id"]').toArray().map(e=>[e.attribs.name,$(e).parent().parent().text().replace(/\s+/g,' ').trim().slice(0,200)]),sendHeader:table.find('tr').first().children('th,td').filter((_,e)=>list(e).text().trim()==='最終送信').find('a').attr('href')??null}));
  console.log(JSON.stringify({headers,total:members.length,emptySend,
   verifiedRadio:form.find('[name="is_confirmed_identity"]').map((_,e)=>[e.attribs.value,'checked' in e.attribs]).get(),
   blankFilterParams:[...new URL(href).searchParams].filter(([k,v])=>k.endsWith('[]')).reduce((acc,[k])=>({...acc,[k]:(acc[k]||0)+1}),{})}));
@@ -28,7 +28,7 @@ async function main(){
   const found=await pool.get(url.href).then(page=>parseCohortMembers(page,from,to,true));
   console.log(JSON.stringify({keywordExpected:members.filter(member=>member.code===code).length,keywordReturned:found.length,keywordExact:found.every(member=>member.code===code)}));
  }
- for(const [key,value] of [['sent_count_max','0'],['is_sent','2']]){
+ for(const [key,value] of [['sent_count_max','1'],['message_sent_end','1900-01-01']]){
   const url=new URL(href);
   url.searchParams.set(key,value);
   const selected=await pool.get(url.href).then(page=>parseCohortMembers(page,from,to,true));
