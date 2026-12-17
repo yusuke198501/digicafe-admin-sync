@@ -37,7 +37,7 @@ function memberAgeBand(ageText,birthdayText,observedDay){
  return Math.max(0,Math.min(5,Math.floor(age/10)-1));
 }
 
-export function parseCohortMembers(html,from,to,verifiedOnly=false,observedDay=to,{includeRegistrationHour=false,onUnknownRegistrationHour}={}){
+export function parseCohortMembers(html,from,to,verifiedOnly=false,observedDay=to,{includeRegistrationHour=false,onUnknownRegistrationHour,includeLoginStatus=false}={}){
  const $=cheerio.load(html);
  const form=$('input[name="sum"]').closest('form');
  const blank=name=>{
@@ -80,7 +80,9 @@ export function parseCohortMembers(html,from,to,verifiedOnly=false,observedDay=t
    const shape=suffix.replace(/\d/g,'#').replace(/[^\s:#()T年月日時分秒]/g,'?').slice(0,36);
    onUnknownRegistrationHour(shape||'date-only');
   }
-  members.push({id,registered,login:datePart(login),send:datePart(send),...(code===undefined?{}:{code:/^[a-z0-9][a-z0-9_.-]{0,63}$/i.test(code)?code.toLowerCase():null}),...(ageBand===undefined?{}:{ageBand}),
+  const loginDay=datePart(login);
+  members.push({id,registered,login:loginDay,send:datePart(send),...(code===undefined?{}:{code:/^[a-z0-9][a-z0-9_.-]{0,63}$/i.test(code)?code.toLowerCase():null}),...(ageBand===undefined?{}:{ageBand}),
+   ...(includeLoginStatus?{loginKnown:loginDay!==null||/^(?:[―—－–-]|なし|未ログイン)?$/.test(login.normalize('NFKC'))}:{}),
    ...(includeRegistrationHour?{registrationHour:hour===undefined?null:Number(hour)}:{})});
  }
  if(members.length!==count)throw Error('会員一覧の件数が一致しません。');

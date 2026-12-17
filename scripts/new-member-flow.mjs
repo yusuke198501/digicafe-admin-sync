@@ -74,7 +74,8 @@ export function cohortRows({from,to,observed,members,verified,payments,broadcast
   const covered=hasBroadcast(registered);
   const hasVerifiedCoverage=covered&&verified!==null;
   const row=day.get(code)??[code,0,verified===null?null:0,covered?0:null,covered?0:null,payments===null?null:0,0,0,
-   hasVerifiedCoverage?0:null,hasVerifiedCoverage?0:null,verifiedSendStates?0:null,verifiedSendStates?0:null];
+   hasVerifiedCoverage?0:null,hasVerifiedCoverage?0:null,verifiedSendStates?0:null,verifiedSendStates?0:null,
+   verified===null?null:0,verified===null?null:0];
   row[1]++;
   const ageVerified=verified?.has(id);
   if(ageVerified){
@@ -84,6 +85,10 @@ export function cohortRows({from,to,observed,members,verified,payments,broadcast
     if(sent===true)row[10]++;
     if(sent===false)row[11]++;
    }
+  }
+  if(verified!==null&&!ageVerified&&member.loginKnown){
+   if(member.login===observationDay)row[12]++;
+   else if(!member.login||member.login<observationDay)row[13]++;
   }
   if(covered){
    const replied=broadcastReplyState(broadcast,id,registered);
@@ -157,7 +162,7 @@ async function main(){
  if(broadcast.month!==from.slice(0,7))throw Error('対象月の同報履歴がまだ取り込まれていません。');
  const observed=jstTimestamp(new Date());
  if(observed.slice(0,10)!==day)throw Error('取得中に日付が変わりました。');
- const members=parseCohortMembers(membersHtml,from,to);
+ const members=parseCohortMembers(membersHtml,from,to,false,to,{includeLoginStatus:true});
  const verifiedDetails=parseVerifiedDetails(verifiedHtml,from,to,senders);
  const verified=new Set(verifiedDetails.map(({id})=>id));
  const verifiedSendStates=new Map(verifiedDetails.map(({id,sent})=>[id,sent]));
