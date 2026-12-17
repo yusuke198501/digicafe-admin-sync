@@ -126,6 +126,7 @@ jobs:
           LOG_PASSWORD: ${{ secrets.LOG_PASSWORD }}
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           AUTO_REPLY_VALIDATION_SPREADSHEET_ID: ${{ secrets.AUTO_REPLY_VALIDATION_SPREADSHEET_ID }}
+          DC_MEMBER_DETAILS_SPREADSHEET_ID: '1vMU-I1u4JkgjpZyFH45AYL8QH5KNsEpNlgVvJncuHM8'
           SPREADSHEET_ID: '1gsDZpoK1WZ4iZN4F8AqCdRw2EJotpixposi8KgIy4gU'
         run: |
           $jst = [DateTime]::UtcNow.AddHours(9)
