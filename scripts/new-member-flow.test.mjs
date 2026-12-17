@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {broadcastHistory,broadcastReplyState,cohortRows} from './new-member-flow.mjs';
+import {memberDetailsGrid} from './new-member-details.mjs';
 
 const header=['受信月','送信ID','受信ID','受信日時','返信日時','開封フラグ','課金フラグ','本人確認フラグ'];
 const status='2026-12 自動取り込み　SQL取得 3件／取込 3件・返信 1件（2026-12-16 12:30:25 JST）';
@@ -47,4 +48,14 @@ test('same-day logins are counted independently for verified and unverified memb
   .map(([id,login,loginKnown])=>({id,registered:day,code:'a',login,loginKnown}));
  const [row]=cohortRows({from:day,to:day,observed:day+' 13:00:00',members,verified:new Set(['1','2','4']),payments:null,broadcast:null});
  assert.deepEqual(JSON.parse(row[3])[0].slice(12),[0,1,1,1]);
+});
+
+test('private login rows preserve no login and unknown as separate values',()=>{
+ const day='2026-12-16';
+ const [headers,,...rows]=memberDetailsGrid([
+  {id:'1',day,code:'a',login:'',sent:false,paid:false,loggedIn:false,verified:true},
+  {id:'2',day,code:'a',login:'',sent:'',paid:false,loggedIn:null,verified:false},
+ ],day,day,day+' 13:00:00','login');
+ assert.deepEqual(headers.slice(7),['会員数','当日ログイン','年齢確認済み']);
+ assert.deepEqual(rows.map(row=>row.slice(8)),[[false,true],['',false]]);
 });
