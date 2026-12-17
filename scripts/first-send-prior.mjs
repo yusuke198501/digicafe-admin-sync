@@ -12,6 +12,31 @@ const title='_初回送信前受信_30日';
 const headers=['登録開始日','登録終了日','集計終了日時','コード別集計'];
 const kinds=['broadcast','manual','other','unknown'];
 const span=(day,n)=>shiftDay(day,n);
+const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+let stage='read_destination';
+
+async function readDestination(sheets){
+ const {data}=await sheets.get({spreadsheetId:book,fields:'sheets(properties(sheetId,title))'});
+ return data.sheets?.some(item=>item.properties.title===title)??false;
+}
+
+async function publishReport(sheets,range,values){
+ for(let attempt=0;attempt<5;attempt++){
+  try{
+   stage='create_destination';
+   if(!await readDestination(sheets))await sheets.batchUpdate({spreadsheetId:book,requestBody:{requests:[{addSheet:{properties:{title,gridProperties:{rowCount:4,columnCount:4,frozenRowCount:1}}}}]}});
+   stage='write_report';
+   await sheets.values.update({spreadsheetId:book,range,valueInputOption:'RAW',requestBody:{values}});
+   stage='verify_report';
+   const check=(await sheets.values.get({spreadsheetId:book,range,valueRenderOption:'UNFORMATTED_VALUE'})).data.values;
+   if(JSON.stringify(values)!==JSON.stringify(check))throw Error('first_send_prior_readback_mismatch');
+   return;
+  }catch(error){
+   if(attempt===4||![409,429,500,502,503,504].includes(error?.response?.status))throw error;
+   await delay(2000*2**attempt);
+  }
+ }
+}
 
 function newestMessage(previous){
  return previous.reduce((latest,message)=>{
@@ -59,33 +84,32 @@ async function main(){
  const from=span(today,-30),to=span(today,-1);
  const auth=new google.auth.GoogleAuth({credentials:JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON),scopes:['https://www.googleapis.com/auth/spreadsheets']});
  const sheets=google.sheets({version:'v4',auth}).spreadsheets;
- const meta=(await sheets.get({spreadsheetId:book,fields:'sheets(properties(sheetId,title))'})).data.sheets??[];
- const exists=meta.some(item=>item.properties.title===title);
  const range="'"+title+"'!A1:D2";
- if(exists){
+ if(await readDestination(sheets)){
   const previous=(await sheets.values.get({spreadsheetId:book,range,valueRenderOption:'UNFORMATTED_VALUE'})).data.values??[];
   if(previous.length&&headers.some((name,i)=>previous[0]?.[i]!==name))throw Error('invalid_first_send_destination');
   if(process.env.FIRST_SEND_PRIOR_FORCE!=='true'&&previous[1]?.[0]===from&&previous[1]?.[1]===to&&previous[1]?.[2]?.slice(0,10)===today)return;
  }
+ stage='read_roster_and_open_readers';
  const [members,mail,ops]=await Promise.all([
   firstSendRoster(from,to),
   openReader(2,process.env.DC_MAIL_DETAIL_MYSQL_USER,process.env.DC_MAIL_DETAIL_MYSQL_PASSWORD),
   openReader(1,process.env.DC_SEND_LOG_MYSQL_USER,process.env.DC_SEND_LOG_MYSQL_PASSWORD),
  ]);
+ stage='read_cutoff';
  const [[observed]]=await mail("SELECT DATE_FORMAT(SOUSHINN_DATE,'%Y-%m-%d %H:%i:%s') AS mail_observed FROM digicafe.mail_data FORCE INDEX (SOUSHINN_DATE) WHERE SOUSHINN_DATE<='"+now+"' ORDER BY SOUSHINN_DATE DESC LIMIT 1",'mail_observed');
  if(!/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(observed)||observed<to+' 00:00:00'||observed>now)
   throw Error('invalid_first_send_mail_cutoff');
+ stage='read_operator_senders';
  const operators=await findOperatorSenders(ops,from,observed);
  if(!operators.length)throw Error('first_send_operator_lookup_empty');
  const records=members.map(({id,registered})=>({id,registered}));
+ stage='read_member_messages';
  const timelines=await readFirstMail(mail,ops,records,operators,observed,{includeUnsent:true,onlyLatest:true});
  if(members.length&&!timelines.size)throw Error('first_send_member_lookup_empty');
  const report=summarizeFirstSendPrior(members,timelines);
  const values=[headers,[from,to,observed,JSON.stringify(report)]];
- if(!exists)await sheets.batchUpdate({spreadsheetId:book,requestBody:{requests:[{addSheet:{properties:{title,gridProperties:{rowCount:4,columnCount:4,frozenRowCount:1}}}}]}});
- await sheets.values.update({spreadsheetId:book,range,valueInputOption:'RAW',requestBody:{values}});
- const check=(await sheets.values.get({spreadsheetId:book,range,valueRenderOption:'UNFORMATTED_VALUE'})).data.values;
- if(JSON.stringify(values)!==JSON.stringify(check))throw Error('first_send_prior_readback_mismatch');
+ await publishReport(sheets,range,values);
  const totals=report.reduce((sum,row)=>sum.map((value,i)=>value+row[i+1]),Array(12).fill(0));
  console.log(JSON.stringify({firstSendPrior:{from,to,observed,cohort:totals[0],checked:totals[1],first:totals[2],noPrior:totals[3],
   same:totals.slice(4,8),different:totals.slice(8,12)}}));
@@ -93,6 +117,6 @@ async function main(){
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)try{await main();}catch(error){
  const message=/^[a-z0-9_]+$/.test(error?.message)?error.message:error?.name??'unknown';
- console.error(JSON.stringify({firstSendPrior:'failed',reason:message,httpStatus:error?.response?.status}));
+ console.error(JSON.stringify({firstSendPrior:'failed',stage,reason:message,httpStatus:error?.response?.status}));
  process.exitCode=1;
 }
