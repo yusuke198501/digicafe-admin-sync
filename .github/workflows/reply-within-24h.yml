@@ -6,6 +6,10 @@ on:
     - cron: '37 17 * * *'
   workflow_dispatch:
     inputs:
+      first_send_prior_only:
+        description: Refresh the 30-day prior-message breakdown only
+        required: false
+        type: boolean
       member_mail_only:
         description: Refresh verified-member mail summaries only
         required: false
@@ -21,7 +25,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   update:
-    if: ${{ !inputs.member_mail_only }}
+    if: ${{ !inputs.member_mail_only && !inputs.first_send_prior_only }}
     runs-on: [self-hosted, Windows, X64, UF-0049]
     timeout-minutes: 12
     steps:
@@ -67,3 +71,28 @@ jobs:
           DC_MEMBER_DETAILS_SPREADSHEET_ID: '1vMU-I1u4JkgjpZyFH45AYL8QH5KNsEpNlgVvJncuHM8'
           MEMBER_MAIL_FORCE: ${{ inputs.member_mail_only }}
         run: node scripts/member-mail-activity.mjs
+  first-send-prior:
+    if: ${{ github.event_name == 'schedule' || inputs.first_send_prior_only }}
+    runs-on: [self-hosted, Windows, X64, UF-0049]
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - run: npm ci --omit=dev
+      - name: Refresh 30-day breakdown of the mail preceding a first send
+        shell: powershell
+        env:
+          LOG_ACCOUNT: ${{ secrets.LOG_ACCOUNT }}
+          LOG_PASSWORD: ${{ secrets.LOG_PASSWORD }}
+          DC_SEND_LOG_MYSQL_USER: ${{ secrets.DC_SEND_LOG_MYSQL_USER }}
+          DC_SEND_LOG_MYSQL_PASSWORD: ${{ secrets.DC_SEND_LOG_MYSQL_PASSWORD }}
+          DC_MAIL_DETAIL_MYSQL_USER: ${{ secrets.DC_MAIL_DETAIL_MYSQL_USER }}
+          DC_MAIL_DETAIL_MYSQL_PASSWORD: ${{ secrets.DC_MAIL_DETAIL_MYSQL_PASSWORD }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          FIRST_SEND_PRIOR_FORCE: ${{ inputs.first_send_prior_only }}
+        run: node scripts/first-send-prior.mjs
