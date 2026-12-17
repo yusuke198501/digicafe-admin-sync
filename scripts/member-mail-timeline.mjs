@@ -95,6 +95,7 @@ async function classifyPrevious(ops,candidates){
 export async function auditPriorCategories(mail,ops,candidates,observed){
  const unknown=candidates.filter(item=>item.kind==='unknown');
  const masks={};
+ const closeManual=[];
  for(let offset=0;offset<unknown.length;offset+=60){
   const batch=unknown.slice(offset,offset+60);
   const kind="CASE l.send_source WHEN 'list' THEN 1 WHEN 'message' THEN 2 WHEN 'get_users' THEN 4 ELSE 8 END";
@@ -102,19 +103,37 @@ export async function auditPriorCategories(mail,ops,candidates,observed){
   const sql=batch.map(({from,to,at},index)=>{
    const time="'"+at+"'";
    const distance='ABS(TIMESTAMPDIFF(SECOND,'+time+',l.created_at))';
-   return 'SELECT '+index+" AS message_index,CAST(BIT_OR(IF("+distance+"<=10,"+kind+",0)) AS UNSIGNED),CAST(BIT_OR("+kind+") AS UNSIGNED),COUNT(*),MIN(IF(l.send_source='message',"+distance+",NULL))"+
+   return 'SELECT '+index+" AS message_index,CAST(BIT_OR(IF("+distance+"<=10,"+kind+",0)) AS UNSIGNED),CAST(BIT_OR("+kind+") AS UNSIGNED),COUNT(*),MIN(IF(l.send_source='message',"+distance+",NULL)),"+
+    "DATE_FORMAT(MIN(IF(l.send_source='message',l.created_at,NULL)),'%Y-%m-%d %H:%i:%s')"+
     " FROM digicafe.log_staff_action l FORCE INDEX (idx_lsa_action_param1_created_at_account) WHERE l.action='send_message' AND l.param1='"+from+"' AND l.param2='"+to+
     "' AND l.created_at BETWEEN DATE_SUB("+time+",INTERVAL 300 SECOND) AND DATE_ADD("+time+",INTERVAL 300 SECOND)";
   }).join(' UNION ALL ');
   const rows=await ops(sql,'message_index');
   if(rows.length!==batch.length)throw Error('prior_audit_incomplete');
-  for(const [,short,wide,count,manual] of rows){
+  for(const [index,short,wide,count,manual,actionAt] of rows){
    if(![short,wide,count].every(value=>/^\d+$/.test(value)))throw Error('invalid_prior_audit_row');
    const key=short+':'+wide+':'+(count==='0'?'none':count==='1'?'single':'multiple')+':'+(/^\d+$/.test(manual)?(+manual<=10?'10':+manual<=60?'60':'300'):'none');
    masks[key]=(masks[key]??0)+1;
+   if((Number(wide)&2)&&count==='1'&&stamp(actionAt)&&batch[Number(index)])closeManual.push({...batch[Number(index)],actionAt});
   }
  }
  console.log(JSON.stringify({priorAuditMasks:{scope:candidates.length,unknown:unknown.length,masks}}));
+ const reverse={exactPrior:0,otherDelivery:0,otherAfterFirst:0,ambiguous:0,noDelivery:0};
+ for(const item of closeManual){
+  const {from,to,number,actionAt,sentAt}=item;
+  const action="'"+actionAt+"'";
+  const query="SELECT '0' AS delivery_number,'' UNION ALL (SELECT m.MAIL_NO,DATE_FORMAT(m.SOUSHINN_DATE,'%Y-%m-%d %H:%i:%s') FROM digicafe.mail_data m FORCE INDEX (SOUSHINN_UID_2)"+
+   " WHERE m.SOUSHINN_UID="+from+" AND m.JUSHINN_UID="+to+" AND m.SOUSHINN_DATE BETWEEN DATE_SUB("+action+",INTERVAL 10 SECOND) AND DATE_ADD("+action+",INTERVAL 10 SECOND) LIMIT 3)";
+  const deliveries=(await mail(query,'delivery_number')).filter(([id])=>id!=='0');
+  if(!deliveries.length)reverse.noDelivery++;
+  else if(deliveries.length>1)reverse.ambiguous++;
+  else if(deliveries[0][0]===number)reverse.exactPrior++;
+  else{
+   reverse.otherDelivery++;
+   if(deliveries[0][1]>sentAt)reverse.otherAfterFirst++;
+  }
+ }
+ console.log(JSON.stringify({priorAuditReverse:{checked:closeManual.length,...reverse}}));
  const pattern=(flag,reply)=>/^\d{1,4}$/.test(flag)&&/^[01]$/.test(reply)?flag+'/'+reply:'other';
  const mailFlags="COALESCE(CAST(m.STYPE_FLG AS CHAR),'0'), IF(COALESCE(m.reply_key,'') IN ('','0'),0,1)";
  const controls={};
@@ -159,7 +178,7 @@ export async function readFirstMail(mail,ops,records,operators,observed,{include
     if(!mailId(number)||previous.some(item=>item.number===number))continue;
     if(!stamp(at)||at<registeredAt||at>sentAt||(at===sentAt&&BigInt(number)>=BigInt(sentId))||!uid(from))
      throw Error('member_mail_prior_invalid');
-    const item={at,number,from,to:id,same:from===recipient,kind:'unknown'};
+    const item={at,number,from,to:id,sentAt,same:from===recipient,kind:'unknown'};
     previous.push(item);
     candidates.push(item);
    }
