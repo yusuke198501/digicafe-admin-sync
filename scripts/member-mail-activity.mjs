@@ -14,21 +14,26 @@ const memberWindow=(column,registered,observed)=>column+">="+registered+" AND "+
 const staffSources="l.action='send_message' AND l.send_source IN ('list','message','get_users')";
 const chunkSize=275;
 const shiftDay=(day,by)=>new Date(Date.parse(day+'T00:00:00Z')+by*86400000).toISOString().slice(0,10);
+let stage='open_destination';
 
 async function findOperatorSenders(read,from,observed){
- const senders=[];
- let last='0';
- while(true){
-  const rows=await read("SELECT CAST(l.param1 AS UNSIGNED) AS operator_uid FROM digicafe.log_staff_action l WHERE "+staffSources+
-   " AND "+memberWindow('l.created_at',"'"+from+" 00:00:00'",observed)+" AND l.param1 REGEXP '^[1-9][0-9]{0,14}$' AND CAST(l.param1 AS UNSIGNED)>"+last+
-   " GROUP BY 1 ORDER BY 1 LIMIT 350",'operator_uid');
-  for(const [id] of rows){
-   if(!uid(id)||+id<=+last)throw Error('invalid_operator_ids');
-   senders.push(id);
-   last=id;
+ const senders=new Set();
+ for(let start=from;start<=observed.slice(0,10);start=shiftDay(start,3)){
+  const exclusive=shiftDay(start,3)+' 00:00:00';
+  let last='0';
+  while(true){
+   const rows=await read("SELECT CAST(l.param1 AS UNSIGNED) AS operator_uid FROM digicafe.log_staff_action l FORCE INDEX (idx_lsa_action_created_at) WHERE "+staffSources+
+    " AND "+memberWindow('l.created_at',"'"+start+" 00:00:00'",observed)+" AND l.created_at<'"+exclusive+
+    "' AND l.param1 REGEXP '^[1-9][0-9]{0,14}$' AND CAST(l.param1 AS UNSIGNED)>"+last+" GROUP BY 1 ORDER BY 1 LIMIT 350",'operator_uid');
+   for(const [id] of rows){
+    if(!uid(id)||+id<=+last)throw Error('invalid_operator_ids');
+    senders.add(id);
+    last=id;
+   }
+   if(rows.length<350)break;
   }
-  if(rows.length<350)return senders;
  }
+ return [...senders];
 }
 
 async function calibrateMailTypes(mail,ops,observed){
@@ -62,10 +67,11 @@ async function calibrateMailTypes(mail,ops,observed){
 async function readMemberMail(read,ids,operators,[broadcastTypes,manualTypes],observed){
  const outgoing="m.SOUSHINN_UID=u.uid AND "+memberWindow('m.SOUSHINN_DATE','u.created_at',observed);
  const incoming=operators.length?"m.JUSHINN_UID=u.uid AND m.SOUSHINN_UID IN ("+operators.join(',')+") AND "+memberWindow('m.SOUSHINN_DATE','u.created_at',observed):null;
- const category=types=>incoming&&types.length?"(SELECT COUNT(*) FROM digicafe.mail_data m WHERE "+incoming+" AND m.STYPE_FLG IN ("+types.join(',')+"))":"NULL";
+ const incomingFrom=" FROM digicafe.mail_data m FORCE INDEX (JUSHINN_UID_2) WHERE "+incoming;
+ const category=types=>incoming&&types.length?"(SELECT COUNT(*)"+incomingFrom+" AND m.STYPE_FLG IN ("+types.join(',')+"))":"NULL";
  const sql="SELECT u.uid AS member_uid,"+timeKey('u.created_at')+
   ", (SELECT COUNT(*) FROM digicafe.mail_data m FORCE INDEX (SOUSHINN_UID_2) WHERE "+outgoing+") AS member_sent,"+
-  (incoming?"(SELECT COUNT(*) FROM digicafe.mail_data m WHERE "+incoming+"), (SELECT "+timeKey('MAX(m.SOUSHINN_DATE)')+" FROM digicafe.mail_data m WHERE "+incoming+")":"NULL,NULL")+
+  (incoming?"(SELECT COUNT(*)"+incomingFrom+"), (SELECT "+timeKey('MAX(m.SOUSHINN_DATE)')+incomingFrom+")":"NULL,NULL")+
   ","+category(broadcastTypes)+","+category(manualTypes)+" FROM digicafe.user_data u WHERE u.uid IN ("+ids.join(',')+")";
  return read(sql,'member_uid');
 }
@@ -124,6 +130,7 @@ async function main(){
  const months=meta.filter(tab=>/^\d{4}-(0[1-9]|1[0-2])$/.test(tab.title)).map(tab=>tab.title).sort().slice(-2);
  let mail,ops,observed,operators,types;
  for(const month of months){
+  stage='read_roster';
   const prior=meta.find(tab=>tab.title==='mail-'+month);
   if(prior&&process.env.MEMBER_MAIL_FORCE!=='true'){
    const previous=(await sheets.spreadsheets.values.get({spreadsheetId:book,range:`'mail-${month}'!C2:C2`,valueRenderOption:'UNFORMATTED_VALUE'})).data.values?.[0]?.[0];
@@ -139,22 +146,28 @@ async function main(){
    roster.set(id,day);
   }
   if(!mail){
+   stage='open_mail_sources';
    [mail,ops]=await Promise.all([
     openReader(2,process.env.DC_MAIL_DETAIL_MYSQL_USER,process.env.DC_MAIL_DETAIL_MYSQL_PASSWORD),
     openReader(1,process.env.DC_SEND_LOG_MYSQL_USER,process.env.DC_SEND_LOG_MYSQL_PASSWORD),
    ]);
-   observed=(await mail("SELECT "+timeKey('MAX(SOUSHINN_DATE)')+" AS mail_observed FROM digicafe.mail_data WHERE SOUSHINN_DATE<='"+now+"'",'mail_observed'))[0]?.[0];
+   stage='mail_observation';
+   observed=(await mail("SELECT "+timeKey('SOUSHINN_DATE')+" AS mail_observed FROM digicafe.mail_data FORCE INDEX (SOUSHINN_DATE) WHERE SOUSHINN_DATE<='"+now+"' ORDER BY SOUSHINN_DATE DESC LIMIT 1",'mail_observed'))[0]?.[0];
    if(!dateTime(observed)||observed>now)throw Error('member_mail_observation_invalid');
+   stage='operator_senders';
    operators=await findOperatorSenders(ops,month+'-01',observed);
    try{types=await calibrateMailTypes(mail,ops,observed);}
    catch{types=[[],[]];console.warn('Member mail: delivery types could not be verified.');}
   }
-  await writeMonth(sheets,book,month,meta,await monthRows(mail,roster,operators,types,observed));
+  stage='member_mail_rows';
+  const rows=await monthRows(mail,roster,operators,types,observed);
+  stage='write_rollup';
+  await writeMonth(sheets,book,month,meta,rows);
  }
 }
 
 try{await main();}catch(error){
- const reason=error instanceof Error&&/^[a-z0-9_]+$/.test(error.message)?error.message:'collection_failed';
- console.error('Member mail activity: '+reason);
+ const reason=error instanceof Error&&/^[a-z0-9_]+$/.test(error.message)?error.message:error?.name??'collection_failed';
+ console.error(JSON.stringify({module:'member-mail',stage,reason,httpStatus:error?.response?.status}));
  process.exitCode=1;
 }
