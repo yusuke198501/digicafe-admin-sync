@@ -87,7 +87,7 @@ export function parseCohortMembers(html,from,to,verifiedOnly=false,observedDay=t
  return members;
 }
 
-function senderHistoryUrl(from,to,day){
+export function senderHistoryUrl(from,to,day){
  const url=new URL(maleReceiveUrl(day));
  for(const [key,value] of Object.entries({type:'1',mail_start:from,created_at_start:from,created_at_end:to,is_create:'1'}))
   url.searchParams.set(key,value);

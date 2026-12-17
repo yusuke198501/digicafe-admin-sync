@@ -3,7 +3,7 @@ import {google} from 'googleapis';
 import {createPartnerReportPool,safeFetchFailure} from './partner-report-pool.js';
 import {cohortSalesUrl,jstTimestamp} from './sync-sheet8.js';
 import {cohortListUrl,parseCohortMembers,parsePaymentHistory} from './user-retention.mjs';
-import {parseVerifiedDetails,writeMemberDetails} from './new-member-details.mjs';
+import {loadMemberSendHistory,parseVerifiedDetails,writeMemberDetails} from './new-member-details.mjs';
 
 const title='_新規会員フロー';
 const headers=['登録日','会員取得日時','同報履歴取得日時','広告コード別実績'];
@@ -121,7 +121,8 @@ async function main(){
  const form=await pool.get('https://log.digicafe.jp/partner/list');
  const saleUrl=new URL(cohortSalesUrl(day));
  for(const [key,value] of Object.entries({start:from,reg_start:from,reg_end:to}))saleUrl.searchParams.set(key,value);
- const [members,verifiedHtml,payments,broadcast]=await Promise.all([
+ const detailsBook=process.env.DC_MEMBER_DETAILS_SPREADSHEET_ID;
+ const [members,verifiedHtml,payments,broadcast,senders]=await Promise.all([
   pool.get(cohortListUrl(form,from,to)).then(html=>parseCohortMembers(html,from,to)),
   pool.get(cohortListUrl(form,from,to,true)),
   fetch(saleUrl,{redirect:'error',signal:AbortSignal.timeout(65000)}).then(async response=>{
@@ -131,6 +132,7 @@ async function main(){
   sheets.spreadsheets.values.batchGet({spreadsheetId:historyBook,
    ranges:["'操作'!B6","'受信データ'!A1:H"],valueRenderOption:'UNFORMATTED_VALUE'}).then(({data})=>
     broadcastHistory(data.valueRanges?.[0]?.values?.[0]?.[0],data.valueRanges?.[1]?.values??[])),
+  detailsBook?loadMemberSendHistory(from,to,day):null,
  ]);
  if(broadcast.month!==from.slice(0,7))throw Error('対象月の同報履歴がまだ取り込まれていません。');
  const observed=jstTimestamp(new Date());
@@ -140,8 +142,7 @@ async function main(){
  await writeSnapshot(sheets,process.env.SPREADSHEET_ID,rows);
  const received=rows.flatMap(row=>JSON.parse(row[3])).reduce((sum,row)=>sum+(row[3]??0),0);
  console.log(`New member flow verified: ${rows.length} cohort days, ${members.length} members, ${received} recipients.`);
- const detailsBook=process.env.DC_MEMBER_DETAILS_SPREADSHEET_ID;
- if(detailsBook)await writeMemberDetails(sheets,detailsBook,parseVerifiedDetails(verifiedHtml,from,to),from,to,observed);
+ if(detailsBook)await writeMemberDetails(sheets,detailsBook,parseVerifiedDetails(verifiedHtml,from,to,senders),from,to,observed);
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)main().catch(error=>{

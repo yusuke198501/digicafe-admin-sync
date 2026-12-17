@@ -2,7 +2,7 @@ import * as cheerio from 'cheerio';
 import {google} from 'googleapis';
 import {pathToFileURL} from 'node:url';
 import {createPartnerReportPool,safeFetchFailure} from './partner-report-pool.js';
-import {cohortListUrl,parseCohortMembers} from './user-retention.mjs';
+import {cohortListUrl,parseCohortMembers,parseSenderHistory,senderHistoryUrl} from './user-retention.mjs';
 import {jstTimestamp} from './sync-sheet8.js';
 
 const headers=['登録日','観測日時','会員ID','広告コード','最終ログイン','送信経験','課金履歴','年確済み人数'];
@@ -19,7 +19,18 @@ function loginTimestamp(raw){
  return `${year}-${month}-${day} ${hour.padStart(2,'0')}:${minute}:${second}`;
 }
 
-export function parseVerifiedDetails(html,from,to){
+export async function loadMemberSendHistory(from,to,day){
+ try{
+  const response=await fetch(senderHistoryUrl(from,to,day),{redirect:'error',signal:AbortSignal.timeout(65_000)});
+  if(!response.ok)throw Error('送信明細の取得に失敗しました。');
+  return parseSenderHistory(await response.text(),from,to,day);
+ }catch{
+  console.warn('Verified member detail: complete send history unavailable.');
+  return null;
+ }
+}
+
+export function parseVerifiedDetails(html,from,to,senders){
  const validated=parseCohortMembers(html,from,to,true);
  const indexed=new Map(validated.map(member=>[member.id,member]));
  if(!indexed.size)return [];
@@ -36,7 +47,8 @@ export function parseVerifiedDetails(html,from,to){
   const member=indexed.get(id);
   if(!member||member.code===undefined)throw Error('会員明細に対応する広告コードを確認できません。');
   const paid=payment==='あり'?true:payment==='なし'?false:'';
-  details.push({id,day:member.registered,code:member.code??'',login:loginTimestamp(login),sent:member.send?true:missing(send)?false:'',paid});
+  const sent=member.send||senders?.has(id)?true:senders&&missing(send)?false:'';
+  details.push({id,day:member.registered,code:member.code??'',login:loginTimestamp(login),sent,paid});
  }
  if(details.length!==indexed.size)throw Error('会員明細と年齢確認済み人数が一致しません。');
  return details;
@@ -85,8 +97,8 @@ async function main(){
  const from=today.slice(0,7)+'-01';
  const pool=createPartnerReportPool({account:process.env.LOG_ACCOUNT,password:process.env.LOG_PASSWORD,deadline:Date.now()+135000,log:()=>{}});
  const form=await pool.get(endpoint);
- const html=await pool.get(cohortListUrl(form,from,today,true));
- const details=parseVerifiedDetails(html,from,today);
+ const [html,senders]=await Promise.all([pool.get(cohortListUrl(form,from,today,true)),loadMemberSendHistory(from,today,today)]);
+ const details=parseVerifiedDetails(html,from,today,senders);
  const observed=jstTimestamp(new Date());
  if(observed.slice(0,10)!==today)throw Error('取得中に日付が変わりました。');
  const auth=new google.auth.GoogleAuth({credentials:JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON),scopes:['https://www.googleapis.com/auth/spreadsheets']});
