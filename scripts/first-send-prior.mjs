@@ -4,7 +4,7 @@ import {createPartnerReportPool} from './partner-report-pool.js';
 import {cohortListUrl,parseCohortMembers} from './user-retention.mjs';
 import {openReader} from './daily-reply-within-24h.mjs';
 import {findOperatorSenders} from './member-mail-activity.mjs';
-import {readFirstMail,shiftDay} from './member-mail-timeline.mjs';
+import {auditPriorCategories,readFirstMail,shiftDay} from './member-mail-timeline.mjs';
 import {jstTimestamp} from './sync-sheet8.js';
 
 const book='1gsDZpoK1WZ4iZN4F8AqCdRw2EJotpixposi8KgIy4gU';
@@ -85,10 +85,15 @@ async function main(){
  const auth=new google.auth.GoogleAuth({credentials:JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON),scopes:['https://www.googleapis.com/auth/spreadsheets']});
  const sheets=google.sheets({version:'v4',auth}).spreadsheets;
  const range="'"+title+"'!A1:D2";
+ const audit=process.env.FIRST_SEND_PRIOR_AUDIT==='true';
+ let savedObservation;
  if(await readDestination(sheets)){
   const previous=(await sheets.values.get({spreadsheetId:book,range,valueRenderOption:'UNFORMATTED_VALUE'})).data.values??[];
   if(previous.length&&headers.some((name,i)=>previous[0]?.[i]!==name))throw Error('invalid_first_send_destination');
-  if(process.env.FIRST_SEND_PRIOR_FORCE!=='true'&&previous[1]?.[0]===from&&previous[1]?.[1]===to&&previous[1]?.[2]?.slice(0,10)===today)return;
+  if(previous[1]?.[0]===from&&previous[1]?.[1]===to){
+   savedObservation=previous[1]?.[2];
+   if(!audit&&process.env.FIRST_SEND_PRIOR_FORCE!=='true'&&savedObservation?.slice(0,10)===today)return;
+  }
  }
  stage='read_roster_and_open_readers';
  const [members,mail,ops]=await Promise.all([
@@ -97,7 +102,7 @@ async function main(){
   openReader(1,process.env.DC_SEND_LOG_MYSQL_USER,process.env.DC_SEND_LOG_MYSQL_PASSWORD),
  ]);
  stage='read_cutoff';
- const [[observed]]=await mail("SELECT DATE_FORMAT(SOUSHINN_DATE,'%Y-%m-%d %H:%i:%s') AS mail_observed FROM digicafe.mail_data FORCE INDEX (SOUSHINN_DATE) WHERE SOUSHINN_DATE<='"+now+"' ORDER BY SOUSHINN_DATE DESC LIMIT 1",'mail_observed');
+ const observed=audit&&savedObservation?savedObservation:(await mail("SELECT DATE_FORMAT(SOUSHINN_DATE,'%Y-%m-%d %H:%i:%s') AS mail_observed FROM digicafe.mail_data FORCE INDEX (SOUSHINN_DATE) WHERE SOUSHINN_DATE<='"+now+"' ORDER BY SOUSHINN_DATE DESC LIMIT 1",'mail_observed'))[0]?.[0];
  if(!/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(observed)||observed<to+' 00:00:00'||observed>now)
   throw Error('invalid_first_send_mail_cutoff');
  stage='read_operator_senders';
@@ -105,11 +110,12 @@ async function main(){
  if(!operators.length)throw Error('first_send_operator_lookup_empty');
  const records=members.map(({id,registered})=>({id,registered}));
  stage='read_member_messages';
- const timelines=await readFirstMail(mail,ops,records,operators,observed,{includeUnsent:true,onlyLatest:true});
+ const timelines=await readFirstMail(mail,ops,records,operators,observed,{includeUnsent:true,onlyLatest:true,
+  inspectCategories:audit?candidates=>auditPriorCategories(mail,ops,candidates,from,observed):undefined});
  if(members.length&&!timelines.size)throw Error('first_send_member_lookup_empty');
  const report=summarizeFirstSendPrior(members,timelines);
  const values=[headers,[from,to,observed,JSON.stringify(report)]];
- await publishReport(sheets,range,values);
+ if(!audit)await publishReport(sheets,range,values);
  const totals=report.reduce((sum,row)=>sum.map((value,i)=>value+row[i+1]),Array(12).fill(0));
  console.log(JSON.stringify({firstSendPrior:{from,to,observed,cohort:totals[0],checked:totals[1],first:totals[2],noPrior:totals[3],
   same:totals.slice(4,8),different:totals.slice(8,12)}}));

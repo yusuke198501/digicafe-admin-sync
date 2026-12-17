@@ -10,6 +10,10 @@ on:
         description: Refresh the 30-day prior-message breakdown only
         required: false
         type: boolean
+      first_send_prior_audit:
+        description: Compare mail and operation evidence without saving the report
+        required: false
+        type: boolean
       member_mail_only:
         description: Refresh verified-member mail summaries only
         required: false
@@ -25,7 +29,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   update:
-    if: ${{ !inputs.member_mail_only && !inputs.first_send_prior_only }}
+    if: ${{ !inputs.member_mail_only && !inputs.first_send_prior_only && !inputs.first_send_prior_audit }}
     runs-on: [self-hosted, Windows, X64, UF-0049]
     timeout-minutes: 12
     steps:
@@ -72,7 +76,7 @@ jobs:
           MEMBER_MAIL_FORCE: ${{ inputs.member_mail_only }}
         run: node scripts/member-mail-activity.mjs
   first-send-prior:
-    if: ${{ github.event_name == 'schedule' || inputs.first_send_prior_only }}
+    if: ${{ github.event_name == 'schedule' || inputs.first_send_prior_only || inputs.first_send_prior_audit }}
     runs-on: [self-hosted, Windows, X64, UF-0049]
     timeout-minutes: 12
     steps:
@@ -95,4 +99,5 @@ jobs:
           DC_MAIL_DETAIL_MYSQL_PASSWORD: ${{ secrets.DC_MAIL_DETAIL_MYSQL_PASSWORD }}
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           FIRST_SEND_PRIOR_FORCE: ${{ inputs.first_send_prior_only }}
+          FIRST_SEND_PRIOR_AUDIT: ${{ inputs.first_send_prior_audit }}
         run: node scripts/first-send-prior.mjs

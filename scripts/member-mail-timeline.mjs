@@ -92,7 +92,34 @@ async function classifyPrevious(ops,candidates){
  }
 }
 
-export async function readFirstMail(mail,ops,records,operators,observed,{includeUnsent=false,onlyLatest=false}={}){
+export async function auditPriorCategories(mail,ops,candidates,from,observed){
+ const readColumns=(read,table)=>read("SELECT COLUMN_NAME AS column_name FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='digicafe' AND TABLE_NAME='"+table+"' ORDER BY ORDINAL_POSITION",'column_name');
+ const [mailColumns,operationColumns]=await Promise.allSettled([readColumns(mail,'mail_data'),readColumns(ops,'log_staff_action')]);
+ const names=result=>result.status==='fulfilled'?result.value.map(([name])=>name).filter(name=>/^\w+$/.test(name)):[];
+ console.log(JSON.stringify({priorAuditSchema:{mail:names(mailColumns),operation:names(operationColumns)}}));
+ const sourceRows=await ops("SELECT COALESCE(NULLIF(send_source,''),'empty') AS source_label,COUNT(*) AS entries FROM digicafe.log_staff_action FORCE INDEX (idx_lsa_action_created_at) WHERE action='send_message' AND created_at>='"+from+" 00:00:00' AND created_at<='"+observed+"' GROUP BY source_label",'source_label');
+ console.log(JSON.stringify({priorAuditSources:sourceRows.filter(([source,count])=>/^[a-z_]{1,32}$/.test(source)&&/^\d+$/.test(count))}));
+ const unknown=candidates.filter(item=>item.kind==='unknown');
+ const masks={};
+ for(let offset=0;offset<unknown.length;offset+=120){
+  const batch=unknown.slice(offset,offset+120);
+  const inputs=batch.map(({from,to,at},index)=>"SELECT "+index+" AS seq,'"+from+"' AS sender,'"+to+"' AS recipient,CAST('"+at+"' AS DATETIME) AS received").join(' UNION ALL ');
+  const pair="l.action='send_message' AND l.param1=x.sender AND l.param2=x.recipient AND l.created_at BETWEEN DATE_SUB(x.received,INTERVAL 300 SECOND) AND DATE_ADD(x.received,INTERVAL 300 SECOND)";
+  const kind="CASE l.send_source WHEN 'list' THEN 1 WHEN 'message' THEN 2 WHEN 'get_users' THEN 4 ELSE 8 END";
+  const distance='ABS(TIMESTAMPDIFF(SECOND,x.received,l.created_at))';
+  const sql="SELECT x.seq AS message_index,CAST(BIT_OR(IF("+distance+"<=10,"+kind+",0)) AS UNSIGNED) AS short_mask,CAST(BIT_OR(IF(l.id IS NULL,0,"+kind+")) AS UNSIGNED) AS wide_mask,COUNT(l.id),MIN(IF(l.send_source='message',"+distance+",NULL)) FROM ("+inputs+") x LEFT JOIN digicafe.log_staff_action l FORCE INDEX (idx_lsa_action_param1_created_at_account) ON "+pair+" GROUP BY x.seq";
+  const rows=await ops(sql,'message_index');
+  if(rows.length!==batch.length)throw Error('prior_audit_incomplete');
+  for(const [,short,wide,count,manual] of rows){
+   if(![short,wide,count].every(value=>/^\d+$/.test(value)))throw Error('invalid_prior_audit_row');
+   const key=short+':'+wide+':'+(count==='0'?'none':count==='1'?'single':'multiple')+':'+(/^\d+$/.test(manual)?(+manual<=10?'10':+manual<=60?'60':'300'):'none');
+   masks[key]=(masks[key]??0)+1;
+  }
+ }
+ console.log(JSON.stringify({priorAuditMasks:{scope:candidates.length,unknown:unknown.length,masks}}));
+}
+
+export async function readFirstMail(mail,ops,records,operators,observed,{includeUnsent=false,onlyLatest=false,inspectCategories}={}){
  const selected=includeUnsent?records:records.filter(({sent})=>sent>0);
  const found=new Map(),candidates=[];
  for(let offset=0;offset<selected.length;offset+=120){
@@ -125,6 +152,7 @@ export async function readFirstMail(mail,ops,records,operators,observed,{include
  if(!includeUnsent&&found.size!==selected.length)throw Error('member_mail_first_missing');
  try{await classifyPrevious(ops,candidates);}
  catch{console.warn('Member mail: some preceding message categories are unknown.');}
+ if(inspectCategories)await inspectCategories(candidates);
  const timelines=new Map();
  for(const [id,{sent,previous}] of found){
   timelines.set(id,{sent,prior:previous.map(({at,number,kind,same})=>[at,number,safeKind(kind)?kind:'unknown',same])});
