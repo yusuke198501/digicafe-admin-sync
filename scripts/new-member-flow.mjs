@@ -75,7 +75,7 @@ export function cohortRows({from,to,observed,members,verified,payments,broadcast
   const hasVerifiedCoverage=covered&&verified!==null;
   const row=day.get(code)??[code,0,verified===null?null:0,covered?0:null,covered?0:null,payments===null?null:0,0,0,
    hasVerifiedCoverage?0:null,hasVerifiedCoverage?0:null,verifiedSendStates?0:null,verifiedSendStates?0:null,
-   verified===null?null:0,verified===null?null:0];
+   verified===null?null:0,verified===null?null:0,verified===null?null:0,verified===null?null:0];
   row[1]++;
   const ageVerified=verified?.has(id);
   if(ageVerified){
@@ -86,9 +86,10 @@ export function cohortRows({from,to,observed,members,verified,payments,broadcast
     if(sent===false)row[11]++;
    }
   }
-  if(verified!==null&&!ageVerified&&member.loginKnown){
-   if(member.login===observationDay)row[12]++;
-   else if(!member.login||member.login<observationDay)row[13]++;
+  if(verified!==null&&member.loginKnown){
+   const loginIndex=ageVerified?14:12;
+   if(member.login===observationDay)row[loginIndex]++;
+   else if(!member.login||member.login<observationDay)row[loginIndex+1]++;
   }
   if(covered){
    const replied=broadcastReplyState(broadcast,id,registered);
