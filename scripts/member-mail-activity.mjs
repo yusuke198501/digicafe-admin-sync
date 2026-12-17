@@ -19,18 +19,20 @@ let stage='open_destination';
 async function findOperatorSenders(read,from,observed){
  const senders=new Set();
  for(let start=from;start<=observed.slice(0,10);start=shiftDay(start,3)){
+  stage='operator_senders_'+start.replaceAll('-','_');
   const exclusive=shiftDay(start,3)+' 00:00:00';
   let last='0';
   while(true){
-   const rows=await read("SELECT CAST(l.param1 AS UNSIGNED) AS operator_uid FROM digicafe.log_staff_action l FORCE INDEX (idx_lsa_action_created_at) WHERE "+staffSources+
+   const rows=await read("SELECT 0 AS operator_uid UNION ALL SELECT CAST(l.param1 AS UNSIGNED) FROM digicafe.log_staff_action l FORCE INDEX (idx_lsa_action_created_at) WHERE "+staffSources+
     " AND "+memberWindow('l.created_at',"'"+start+" 00:00:00'",observed)+" AND l.created_at<'"+exclusive+
-    "' AND l.param1 REGEXP '^[1-9][0-9]{0,14}$' AND CAST(l.param1 AS UNSIGNED)>"+last+" GROUP BY 1 ORDER BY 1 LIMIT 350",'operator_uid');
-   for(const [id] of rows){
+    "' AND l.param1 REGEXP '^[1-9][0-9]*$' AND CHAR_LENGTH(l.param1)<=15 AND CAST(l.param1 AS UNSIGNED)>"+last+" GROUP BY 1 ORDER BY 1 LIMIT 351",'operator_uid');
+   if(rows[0]?.[0]!=='0')throw Error('operator_sender_cursor_missing');
+   for(const [id] of rows.slice(1)){
     if(!uid(id)||+id<=+last)throw Error('invalid_operator_ids');
     senders.add(id);
     last=id;
    }
-   if(rows.length<350)break;
+   if(rows.length<351)break;
   }
  }
  return [...senders];

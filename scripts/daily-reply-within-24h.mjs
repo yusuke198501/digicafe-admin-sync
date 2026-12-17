@@ -62,7 +62,8 @@ function need(value,problem){if(!value)throw Error(problem);return value;}
 function rowsIn(html,marker){
  const $=cheerio.load(html);
  const table=$('table').filter((_,t)=>$(t).find('thead th').toArray().some(th=>$(th).text().trim()===marker)).first();
- need(table.length,'select_result_missing_'+marker);
+ const sqlError=table.length?null:html.match(/(?:MySQL said:|SQL error|class=["']error[^"']*["'])[^#]{0,700}#(\d{4})\b/i)?.[1];
+ need(table.length,sqlError?'select_mysql_'+sqlError:'select_result_missing_'+marker);
  return table.find('tbody tr').toArray().map(tr=>$(tr).find('td.data').toArray().map(td=>$(td).text().trim())).filter(row=>row.length);
 }
 export async function openReader(server,user,password) {
