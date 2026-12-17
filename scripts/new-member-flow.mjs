@@ -3,6 +3,7 @@ import {google} from 'googleapis';
 import {createPartnerReportPool,safeFetchFailure} from './partner-report-pool.js';
 import {cohortSalesUrl,jstTimestamp} from './sync-sheet8.js';
 import {cohortListUrl,parseCohortMembers,parsePaymentHistory} from './user-retention.mjs';
+import {parseVerifiedDetails,writeMemberDetails} from './new-member-details.mjs';
 
 const title='_新規会員フロー';
 const headers=['登録日','会員取得日時','同報履歴取得日時','広告コード別実績'];
@@ -120,9 +121,9 @@ async function main(){
  const form=await pool.get('https://log.digicafe.jp/partner/list');
  const saleUrl=new URL(cohortSalesUrl(day));
  for(const [key,value] of Object.entries({start:from,reg_start:from,reg_end:to}))saleUrl.searchParams.set(key,value);
- const [members,verified,payments,broadcast]=await Promise.all([
+ const [members,verifiedHtml,payments,broadcast]=await Promise.all([
   pool.get(cohortListUrl(form,from,to)).then(html=>parseCohortMembers(html,from,to)),
-  pool.get(cohortListUrl(form,from,to,true)).then(html=>new Set(parseCohortMembers(html,from,to,true).map(({id})=>id))),
+  pool.get(cohortListUrl(form,from,to,true)),
   fetch(saleUrl,{redirect:'error',signal:AbortSignal.timeout(65000)}).then(async response=>{
    if(!response.ok)throw Error('男性課金明細の取得に失敗しました。');
    return parsePaymentHistory(await response.text(),from,to,day);
@@ -134,10 +135,13 @@ async function main(){
  if(broadcast.month!==from.slice(0,7))throw Error('対象月の同報履歴がまだ取り込まれていません。');
  const observed=jstTimestamp(new Date());
  if(observed.slice(0,10)!==day)throw Error('取得中に日付が変わりました。');
+ const verified=new Set(parseCohortMembers(verifiedHtml,from,to,true).map(({id})=>id));
  const rows=cohortRows({from,to,observed,members,verified,payments,broadcast});
  await writeSnapshot(sheets,process.env.SPREADSHEET_ID,rows);
  const received=rows.flatMap(row=>JSON.parse(row[3])).reduce((sum,row)=>sum+(row[3]??0),0);
  console.log(`New member flow verified: ${rows.length} cohort days, ${members.length} members, ${received} recipients.`);
+ const detailsBook=process.env.DC_MEMBER_DETAILS_SPREADSHEET_ID;
+ if(detailsBook)await writeMemberDetails(sheets,detailsBook,parseVerifiedDetails(verifiedHtml,from,to),from,to,observed);
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)main().catch(error=>{

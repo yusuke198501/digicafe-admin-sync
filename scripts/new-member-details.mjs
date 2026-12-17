@@ -1,0 +1,99 @@
+import * as cheerio from 'cheerio';
+import {google} from 'googleapis';
+import {pathToFileURL} from 'node:url';
+import {createPartnerReportPool,safeFetchFailure} from './partner-report-pool.js';
+import {cohortListUrl,parseCohortMembers} from './user-retention.mjs';
+import {jstTimestamp} from './sync-sheet8.js';
+
+const headers=['登録日','観測日時','会員ID','広告コード','最終ログイン','送信経験','課金履歴','年確済み人数'];
+const endpoint='https://log.digicafe.jp/partner/list';
+const addDay=day=>new Date(Date.parse(day+'T00:00:00Z')+86400000).toISOString().slice(0,10);
+const missing=value=>/^(?:[―—－–-]|なし|未ログイン|未送信)?$/.test(value);
+
+function loginTimestamp(raw){
+ const value=raw.normalize('NFKC').trim();
+ if(missing(value))return '';
+ const match=value.match(/^(\d{4})[-/](\d{2})[-/](\d{2})\s*(?:\([日月火水木金土](?:曜(?:日)?)?\)\s*)?([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/);
+ if(!match)return '';
+ const [,year,month,day,hour,minute,second='00']=match;
+ return `${year}-${month}-${day} ${hour.padStart(2,'0')}:${minute}:${second}`;
+}
+
+export function parseVerifiedDetails(html,from,to){
+ const validated=parseCohortMembers(html,from,to,true);
+ const indexed=new Map(validated.map(member=>[member.id,member]));
+ if(!indexed.size)return [];
+ const $=cheerio.load(html);
+ const table=$('table').filter((_,item)=>$(item).find('tr').first().text().includes('保持Pt'));
+ const labels=table.find('tr').first().children('th,td').map((_,item)=>$(item).text().trim()).get();
+ const indexes=['ユーザID','ログイン日時','最終送信','課金履歴'].map(label=>labels.indexOf(label));
+ if(indexes.some(index=>index<0))throw Error('会員明細の表示項目を確認できません。');
+ const details=[];
+ for(const row of table.find('tr').slice(1).toArray()){
+  const cells=$(row).children('td');
+  if(cells.length!==labels.length)continue;
+  const [id,login,send,payment]=indexes.map(index=>cells.eq(index).text().normalize('NFKC').trim());
+  const member=indexed.get(id);
+  if(!member||member.code===undefined)throw Error('会員明細に対応する広告コードを確認できません。');
+  const paid=payment==='あり'?true:payment==='なし'?false:'';
+  details.push({id,day:member.registered,code:member.code??'',login:loginTimestamp(login),sent:member.send?true:missing(send)?false:'',paid});
+ }
+ if(details.length!==indexed.size)throw Error('会員明細と年齢確認済み人数が一致しません。');
+ return details;
+}
+
+export function memberDetailsGrid(details,from,to,observed){
+ const groups=new Map();
+ for(let day=from;day<=to;day=addDay(day))groups.set(day,[]);
+ for(const member of details){
+  const group=groups.get(member.day);
+  if(!group)throw Error('会員明細の登録日が対象外です。');
+  group.push([member.day,observed,member.id,member.code,member.login,member.sent,member.paid]);
+ }
+ return [headers,...[...groups].flatMap(([day,members])=>[[day,observed,'','','','','',members.length],...members])];
+}
+
+export async function writeMemberDetails(sheets,book,details,from,to,observed){
+ if(!book)return;
+ const month=from.slice(0,7);
+ if(month!==to.slice(0,7))throw Error('月をまたぐ会員明細は分けて保存してください。');
+ const grid=memberDetailsGrid(details,from,to,observed);
+ const {data:meta}=await sheets.spreadsheets.get({spreadsheetId:book,fields:'sheets(properties(sheetId,title,gridProperties))'});
+ const tab=meta.sheets?.find(sheet=>sheet.properties.title===month)?.properties;
+ const sheetId=tab?.sheetId??Number('18'+month.replace('-',''));
+ const prior=tab?(await sheets.spreadsheets.values.get({spreadsheetId:book,range:`'${month}'!A1:H${tab.gridProperties.rowCount}`,valueRenderOption:'UNFORMATTED_VALUE'})).data.values??[]:[];
+ if(prior.length&&!headers.every((header,index)=>prior[0]?.[index]===header))throw Error('会員明細の保存先を確認できません。');
+ if(prior.some(row=>row[0]>=from&&row[0]<=to&&row[1]>observed))throw Error('取得済みの会員明細の方が新しい状態です。');
+ const rows=[headers,...[...prior.slice(1).filter(row=>row[0]<from||row[0]>to),...grid.slice(1)].sort((a,b)=>a[0].localeCompare(b[0]))];
+ const lastRow=Math.max(rows.length,prior.length);
+ const requests=[];
+ if(!tab)requests.push({addSheet:{properties:{title:month,sheetId,gridProperties:{rowCount:lastRow,columnCount:headers.length,frozenRowCount:1}}}});
+ else if(tab.gridProperties.rowCount<lastRow)requests.push({appendDimension:{sheetId,dimension:'ROWS',length:lastRow-tab.gridProperties.rowCount}});
+ requests.push({updateCells:{range:{sheetId,startRowIndex:0,endRowIndex:lastRow,startColumnIndex:0,endColumnIndex:headers.length},fields:'userEnteredValue',
+  rows:rows.map(row=>({values:row.map(value=>({userEnteredValue:typeof value==='number'?{numberValue:value}:typeof value==='boolean'?{boolValue:value}:{stringValue:value}}))}))}});
+ await sheets.spreadsheets.batchUpdate({spreadsheetId:book,requestBody:{requests}});
+ const result=await sheets.spreadsheets.values.get({spreadsheetId:book,range:`'${month}'!A1:H${lastRow}`,valueRenderOption:'UNFORMATTED_VALUE'});
+ const trim=row=>{const end=row.findLastIndex(value=>value!==''&&value!=null);return row.slice(0,end+1);};
+ if(JSON.stringify((result.data.values??[]).map(trim))!==JSON.stringify(rows.map(trim)))throw Error('会員明細を保存後に照合できませんでした。');
+ console.log(`Verified member details: ${from} to ${to}; ${details.length} records.`);
+}
+
+async function main(){
+ const book=process.env.DC_MEMBER_DETAILS_SPREADSHEET_ID;
+ if(!book)throw Error('会員明細の保存先が未設定です。');
+ const today=jstTimestamp(new Date()).slice(0,10);
+ const from=today.slice(0,7)+'-01';
+ const pool=createPartnerReportPool({account:process.env.LOG_ACCOUNT,password:process.env.LOG_PASSWORD,deadline:Date.now()+135000,log:()=>{}});
+ const form=await pool.get(endpoint);
+ const html=await pool.get(cohortListUrl(form,from,today,true));
+ const details=parseVerifiedDetails(html,from,today);
+ const observed=jstTimestamp(new Date());
+ if(observed.slice(0,10)!==today)throw Error('取得中に日付が変わりました。');
+ const auth=new google.auth.GoogleAuth({credentials:JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON),scopes:['https://www.googleapis.com/auth/spreadsheets']});
+ await writeMemberDetails(google.sheets({version:'v4',auth}),book,details,from,today,observed);
+}
+
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)main().catch(error=>{
+ console.error('Verified member detail collection failed:',safeFetchFailure(error));
+ process.exitCode=1;
+});
