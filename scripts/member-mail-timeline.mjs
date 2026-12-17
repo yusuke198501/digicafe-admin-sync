@@ -95,13 +95,17 @@ async function classifyPrevious(ops,candidates){
 export async function auditPriorCategories(mail,ops,candidates,observed){
  const unknown=candidates.filter(item=>item.kind==='unknown');
  const masks={};
- for(let offset=0;offset<unknown.length;offset+=120){
-  const batch=unknown.slice(offset,offset+120);
-  const inputs=batch.map(({from,to,at},index)=>"SELECT "+index+" AS seq,'"+from+"' AS sender,'"+to+"' AS recipient,CAST('"+at+"' AS DATETIME) AS received").join(' UNION ALL ');
-  const pair="l.action='send_message' AND l.param1=x.sender AND l.param2=x.recipient AND l.created_at BETWEEN DATE_SUB(x.received,INTERVAL 300 SECOND) AND DATE_ADD(x.received,INTERVAL 300 SECOND)";
+ for(let offset=0;offset<unknown.length;offset+=60){
+  const batch=unknown.slice(offset,offset+60);
   const kind="CASE l.send_source WHEN 'list' THEN 1 WHEN 'message' THEN 2 WHEN 'get_users' THEN 4 ELSE 8 END";
-  const distance='ABS(TIMESTAMPDIFF(SECOND,x.received,l.created_at))';
-  const sql="SELECT x.seq AS message_index,CAST(BIT_OR(IF("+distance+"<=10,"+kind+",0)) AS UNSIGNED) AS short_mask,CAST(BIT_OR(IF(l.id IS NULL,0,"+kind+")) AS UNSIGNED) AS wide_mask,COUNT(l.id),MIN(IF(l.send_source='message',"+distance+",NULL)) FROM ("+inputs+") x LEFT JOIN digicafe.log_staff_action l FORCE INDEX (idx_lsa_action_param1_created_at_account) ON "+pair+" GROUP BY x.seq";
+  // Literal pairs and time bounds let MySQL use an index range separately for each mail.
+  const sql=batch.map(({from,to,at},index)=>{
+   const time="'"+at+"'";
+   const distance='ABS(TIMESTAMPDIFF(SECOND,'+time+',l.created_at))';
+   return 'SELECT '+index+" AS message_index,CAST(BIT_OR(IF("+distance+"<=10,"+kind+",0)) AS UNSIGNED),CAST(BIT_OR("+kind+") AS UNSIGNED),COUNT(*),MIN(IF(l.send_source='message',"+distance+",NULL))"+
+    " FROM digicafe.log_staff_action l FORCE INDEX (idx_lsa_action_param1_created_at_account) WHERE l.action='send_message' AND l.param1='"+from+"' AND l.param2='"+to+
+    "' AND l.created_at BETWEEN DATE_SUB("+time+",INTERVAL 300 SECOND) AND DATE_ADD("+time+",INTERVAL 300 SECOND)";
+  }).join(' UNION ALL ');
   const rows=await ops(sql,'message_index');
   if(rows.length!==batch.length)throw Error('prior_audit_incomplete');
   for(const [,short,wide,count,manual] of rows){
