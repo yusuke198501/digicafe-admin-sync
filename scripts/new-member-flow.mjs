@@ -3,7 +3,7 @@ import {google} from 'googleapis';
 import {createPartnerReportPool,safeFetchFailure} from './partner-report-pool.js';
 import {cohortSalesUrl,jstTimestamp} from './sync-sheet8.js';
 import {cohortListUrl,parseCohortMembers,parsePaymentHistory} from './user-retention.mjs';
-import {loadMemberSendHistory,parseVerifiedDetails,writeMemberDetails} from './new-member-details.mjs';
+import {loadMemberSendHistory,parseMemberDetails,parseVerifiedDetails,writeMemberDetails} from './new-member-details.mjs';
 
 const title='_新規会員フロー';
 const headers=['登録日','会員取得日時','同報履歴取得日時','広告コード別実績'];
@@ -49,6 +49,12 @@ export function broadcastHistory(status,grid){
  return {month,observed,byRecipient};
 }
 
+export function broadcastReplyState(broadcast,id,registered){
+ if(!broadcast||registered.slice(0,7)!==broadcast.month||registered>broadcast.observed.slice(0,10))return null;
+ const messages=(broadcast.byRecipient.get(id)??[]).filter(({sent})=>sent.slice(0,10)>=registered);
+ return messages.length?messages.some(({reply})=>reply!==null):null;
+}
+
 export function cohortRows({from,to,observed,members,verified,payments,broadcast}){
  const byDate=new Map();
  for(let day=from;day<=to;day=addDays(day,1))byDate.set(day,new Map());
@@ -70,9 +76,9 @@ export function cohortRows({from,to,observed,members,verified,payments,broadcast
   row[1]++;
   if(verified?.has(id))row[2]++;
   if(covered){
-   const messages=(broadcast.byRecipient.get(id)??[]).filter(({sent})=>sent.slice(0,10)>=registered);
-   if(messages.length)row[3]++;
-   if(messages.some(({reply})=>reply!==null))row[4]++;
+   const replied=broadcastReplyState(broadcast,id,registered);
+   if(replied!==null)row[3]++;
+   if(replied===true)row[4]++;
   }
   if(payments?.has(id))row[5]++;
   const seventhDay=addDays(registered,7);
@@ -122,8 +128,8 @@ async function main(){
  const saleUrl=new URL(cohortSalesUrl(day));
  for(const [key,value] of Object.entries({start:from,reg_start:from,reg_end:to}))saleUrl.searchParams.set(key,value);
  const detailsBook=process.env.DC_MEMBER_DETAILS_SPREADSHEET_ID;
- const [members,verifiedHtml,payments,broadcast,senders]=await Promise.all([
-  pool.get(cohortListUrl(form,from,to)).then(html=>parseCohortMembers(html,from,to)),
+ const [membersHtml,verifiedHtml,payments,broadcast,senders]=await Promise.all([
+  pool.get(cohortListUrl(form,from,to)),
   pool.get(cohortListUrl(form,from,to,true)),
   fetch(saleUrl,{redirect:'error',signal:AbortSignal.timeout(65000)}).then(async response=>{
    if(!response.ok)throw Error('男性課金明細の取得に失敗しました。');
@@ -137,8 +143,16 @@ async function main(){
  if(broadcast.month!==from.slice(0,7))throw Error('対象月の同報履歴がまだ取り込まれていません。');
  const observed=jstTimestamp(new Date());
  if(observed.slice(0,10)!==day)throw Error('取得中に日付が変わりました。');
+ const members=parseCohortMembers(membersHtml,from,to);
  const verified=new Set(parseCohortMembers(verifiedHtml,from,to,true).map(({id})=>id));
  const rows=cohortRows({from,to,observed,members,verified,payments,broadcast});
+ if(detailsBook){
+  const recipients=parseMemberDetails(membersHtml,members,senders).flatMap(member=>{
+   const replied=broadcastReplyState(broadcast,member.id,member.day);
+   return replied===null?[]:[{...member,replied}];
+  });
+  await writeMemberDetails(sheets,detailsBook,recipients,from,broadcast.observed.slice(0,10),observed,true);
+ }
  await writeSnapshot(sheets,process.env.SPREADSHEET_ID,rows);
  const received=rows.flatMap(row=>JSON.parse(row[3])).reduce((sum,row)=>sum+(row[3]??0),0);
  console.log(`New member flow verified: ${rows.length} cohort days, ${members.length} members, ${received} recipients.`);

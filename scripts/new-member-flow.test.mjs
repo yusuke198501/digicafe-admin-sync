@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {broadcastHistory,cohortRows} from './new-member-flow.mjs';
+import {broadcastHistory,broadcastReplyState,cohortRows} from './new-member-flow.mjs';
 
 const header=['受信月','送信ID','受信ID','受信日時','返信日時','開封フラグ','課金フラグ','本人確認フラグ'];
 const status='2026-12 自動取り込み　SQL取得 3件／取込 3件・返信 1件（2026-12-16 12:30:25 JST）';
@@ -26,4 +26,12 @@ test('rejects incomplete imports and preserves unknown broadcast coverage',()=>{
   verified:new Set(),payments:new Map(),broadcast:broadcastHistory(status,details),
  });
  assert.deepEqual(JSON.parse(rows[0][3]),[['',1,0,null,null,0,1,0]]);
+});
+
+test('reply lists require a received broadcast on or after registration',()=>{
+ const history=broadcastHistory(status,details);
+ assert.equal(broadcastReplyState(history,'19','2026-12-04'),true);
+ assert.equal(broadcastReplyState(history,'20','2026-12-03'),false);
+ assert.equal(broadcastReplyState(history,'20','2026-12-04'),null);
+ assert.equal(broadcastReplyState(history,'19','2026-11-30'),null);
 });
