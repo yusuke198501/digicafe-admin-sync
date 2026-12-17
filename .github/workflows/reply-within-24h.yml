@@ -46,7 +46,7 @@ jobs:
   member-mail:
     if: ${{ github.event_name == 'schedule' || inputs.member_mail_only }}
     runs-on: [self-hosted, Windows, X64, UF-0049]
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v5
         with:
