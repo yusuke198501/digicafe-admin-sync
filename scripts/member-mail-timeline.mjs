@@ -92,13 +92,42 @@ async function classifyPrevious(ops,candidates){
  }
 }
 
-export async function auditPriorCategories(mail,ops,candidates,from,observed){
+export async function auditPriorCategories(mail,ops,candidates,observed){
  const readColumns=(read,table)=>read("SELECT COLUMN_NAME AS column_name FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='digicafe' AND TABLE_NAME='"+table+"' ORDER BY ORDINAL_POSITION",'column_name');
  const [mailColumns,operationColumns]=await Promise.allSettled([readColumns(mail,'mail_data'),readColumns(ops,'log_staff_action')]);
  const names=result=>result.status==='fulfilled'?result.value.map(([name])=>name).filter(name=>/^\w+$/.test(name)):[];
  console.log(JSON.stringify({priorAuditSchema:{mail:names(mailColumns),operation:names(operationColumns)}}));
- const sourceRows=await ops("SELECT COALESCE(NULLIF(send_source,''),'empty') AS source_label,COUNT(*) AS entries FROM digicafe.log_staff_action FORCE INDEX (idx_lsa_action_created_at) WHERE action='send_message' AND created_at>='"+from+" 00:00:00' AND created_at<='"+observed+"' GROUP BY source_label",'source_label');
- console.log(JSON.stringify({priorAuditSources:sourceRows.filter(([source,count])=>/^[a-z_]{1,32}$/.test(source)&&/^\d+$/.test(count))}));
+ const flags={};
+ const pattern=(flag,reply)=>/^\d{1,4}$/.test(flag)&&/^[01]$/.test(reply)?flag+'/'+reply:'other';
+ const mailFlags="COALESCE(CAST(m.STYPE_FLG AS CHAR),'0'), IF(COALESCE(m.reply_key,'') IN ('','0'),0,1)";
+ for(let offset=0;offset<candidates.length;offset+=250){
+  const batch=candidates.slice(offset,offset+250);
+  const byNumber=new Map(batch.map(item=>[item.number,item.kind]));
+  const rows=await mail("SELECT m.MAIL_NO AS prior_number,"+mailFlags+" FROM digicafe.mail_data m WHERE m.MAIL_NO IN ("+[...byNumber.keys()].join(',')+")",'prior_number');
+  if(rows.length!==batch.length)throw Error('prior_flag_rows_missing');
+  for(const [number,flag,reply] of rows){
+   if(!byNumber.has(number))throw Error('prior_flag_number_invalid');
+   const key=byNumber.get(number)+':'+pattern(flag,reply);
+   flags[key]=(flags[key]??0)+1;
+  }
+ }
+ console.log(JSON.stringify({priorAuditFlags:flags}));
+ const controls={};
+ for(const kind of ['message','list','get_users']){
+  const day=shiftDay(observed.slice(0,10),-1);
+  const logs=await ops("SELECT l.param1 AS from_uid,l.param2,DATE_FORMAT(l.created_at,'%Y-%m-%d %H:%i:%s') FROM digicafe.log_staff_action l FORCE INDEX (idx_lsa_action_created_at) WHERE l.action='send_message' AND l.send_source='"+kind+"' AND l.created_at>='"+day+" 12:00:00' AND l.created_at<'"+day+" 14:00:00' LIMIT 100",'from_uid');
+  if(!logs.length){controls[kind+':no_log']=0;continue;}
+  if(logs.some(([a,b,t])=>!uid(a)||!uid(b)||!stamp(t)))throw Error('prior_control_invalid');
+  const inputs=logs.map(([a,b,t],i)=>"SELECT "+i+" AS seq,"+a+" AS sender,"+b+" AS recipient,CAST('"+t+"' AS DATETIME) AS action_at").join(' UNION ALL ');
+  const matching="SELECT d.MAIL_NO FROM digicafe.mail_data d FORCE INDEX (SOUSHINN_UID_2) WHERE d.SOUSHINN_UID=x.sender AND d.JUSHINN_UID=x.recipient AND d.SOUSHINN_DATE BETWEEN DATE_SUB(x.action_at,INTERVAL 10 SECOND) AND DATE_ADD(x.action_at,INTERVAL 10 SECOND) ORDER BY ABS(TIMESTAMPDIFF(SECOND,x.action_at,d.SOUSHINN_DATE)),d.MAIL_NO LIMIT 1";
+  const rows=await mail("SELECT x.seq AS control_index,"+mailFlags+",m.MAIL_NO IS NOT NULL FROM ("+inputs+") x LEFT JOIN digicafe.mail_data m ON m.MAIL_NO=("+matching+")",'control_index');
+  if(rows.length!==logs.length)throw Error('prior_control_incomplete');
+  for(const [,flag,reply,matched] of rows){
+   const key=kind+':'+(matched==='1'?pattern(flag,reply):'unmatched');
+   controls[key]=(controls[key]??0)+1;
+  }
+ }
+ console.log(JSON.stringify({priorAuditControls:controls}));
  const unknown=candidates.filter(item=>item.kind==='unknown');
  const masks={};
  for(let offset=0;offset<unknown.length;offset+=120){

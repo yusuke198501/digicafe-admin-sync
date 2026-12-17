@@ -111,7 +111,7 @@ async function main(){
  const records=members.map(({id,registered})=>({id,registered}));
  stage='read_member_messages';
  const timelines=await readFirstMail(mail,ops,records,operators,observed,{includeUnsent:true,onlyLatest:true,
-  inspectCategories:audit?candidates=>auditPriorCategories(mail,ops,candidates,from,observed):undefined});
+  inspectCategories:audit?candidates=>auditPriorCategories(mail,ops,candidates,observed):undefined});
  if(members.length&&!timelines.size)throw Error('first_send_member_lookup_empty');
  const report=summarizeFirstSendPrior(members,timelines);
  const values=[headers,[from,to,observed,JSON.stringify(report)]];
