@@ -54,16 +54,17 @@ async function readCategories(ops,records,observed){
  const ids=[...members.keys()];
  if(!ids.length)return new Map();
  const membership=ids.map(id=>"'"+id+"'").join(',');
+ const cohort=records.map(({id,registered})=>"SELECT '"+id+"' AS member_uid, CAST('"+registered+"' AS DATETIME) AS registered").join(' UNION ALL ');
  const totals=new Map(ids.map(id=>[id,[0,0,0]]));
  const first=[...members.values()].sort()[0].slice(0,10);
  for(let start=first;start<=observed.slice(0,10);start=shiftDay(start,4)){
   const exclusive=shiftDay(start,4)+' 00:00:00';
   const sql="SELECT '0' AS member_uid,'',0,0,0 UNION ALL "+
-   "SELECT l.param2,"+timeKey('u.created_at')+",SUM(l.send_source='list'),SUM(l.send_source='message'),COUNT(*)"+
-   " FROM digicafe.log_staff_action l FORCE INDEX (idx_lsa_action_created_at) INNER JOIN digicafe.user_data u ON u.uid=CAST(l.param2 AS UNSIGNED)"+
+   "SELECT u.member_uid,"+timeKey('u.registered')+",SUM(l.send_source='list'),SUM(l.send_source='message'),COUNT(*)"+
+   " FROM digicafe.log_staff_action l FORCE INDEX (idx_lsa_action_created_at) INNER JOIN ("+cohort+") u ON u.member_uid=l.param2"+
    " WHERE "+staffSources+" AND "+memberWindow('l.created_at',"'"+start+" 00:00:00'",observed)+" AND l.created_at<'"+exclusive+
-   "' AND l.created_at>=u.created_at AND l.param2 IN ("+membership+") AND l.param1 REGEXP '^[1-9][0-9]*$' AND CHAR_LENGTH(l.param1)<=15"+
-   " GROUP BY l.param2,u.created_at";
+   "' AND l.created_at>=u.registered AND l.param2 IN ("+membership+") AND l.param1 REGEXP '^[1-9][0-9]*$' AND CHAR_LENGTH(l.param1)<=15"+
+   " GROUP BY u.member_uid,u.registered";
   const rows=await ops(sql,'member_uid');
   if(!rows.some(([id])=>id==='0'))throw Error('category_window_not_confirmed');
   for(const [id,registered,broadcast,manual,total] of rows){
@@ -108,6 +109,10 @@ async function monthRows(mail,ops,roster,operators,observed){
   }
  }
  if(ids.length&&!output.length)throw Error('member_mail_result_empty');
+ // A wholly empty action cohort cannot justify reporting both categories as zero
+ // when the mailbox shows verified operator messages.
+ if(output.some(row=>row[4]>0)&&!output.some(row=>row[5]>0||row[6]>0))
+  for(const row of output){row[5]='';row[6]='';}
  return output;
 }
 
@@ -126,7 +131,8 @@ async function writeMonth(sheets,book,month,meta,rows){
  const check=(await sheets.spreadsheets.values.get({spreadsheetId:book,range:`'${title}'!A1:I${values.length}`,valueRenderOption:'UNFORMATTED_VALUE'})).data.values??[];
  const normalize=row=>row.concat(Array(Math.max(0,headers.length-row.length)).fill('')).map(cell=>cell??'');
  if(JSON.stringify(check.map(normalize))!==JSON.stringify(values.map(normalize)))throw Error('member_mail_readback_failed');
- console.log(JSON.stringify({memberMail:month,verifiedRecords:rows.length,withOperatorMail:rows.filter(row=>row[4]!=='').length,withCategories:rows.filter(row=>row[5]!=='').length}));
+ console.log(JSON.stringify({memberMail:month,verifiedRecords:rows.length,withOperatorMail:rows.filter(row=>row[4]!=='').length,
+  withCategories:rows.filter(row=>row[5]!=='').length,positiveBroadcast:rows.filter(row=>row[5]>0).length,positiveManual:rows.filter(row=>row[6]>0).length}));
 }
 
 async function main(){
