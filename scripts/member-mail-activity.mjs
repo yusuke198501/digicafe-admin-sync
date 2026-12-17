@@ -38,54 +38,56 @@ async function findOperatorSenders(read,from,observed){
  return [...senders];
 }
 
-async function calibrateMailTypes(mail,ops,observed){
- const kinds=['list','message','get_users'];
- const day=observed.slice(0,10);
- const samples=[];
- for(const offset of [-2,-1]){
-  const from=shiftDay(day,offset),to=shiftDay(from,1);
-  for(const kind of kinds)
-   samples.push("(SELECT l.send_source AS sample_kind,l.param1 AS sender,l.param2 AS recipient,l.created_at AS sent_at FROM digicafe.log_staff_action l"+
-    " WHERE "+staffSources+" AND l.send_source='"+kind+"' AND l.created_at>='"+from+"' AND l.created_at<'"+to+"' ORDER BY l.created_at LIMIT 16)");
- }
- const actions=await ops('SELECT u.sample_kind AS sample_kind,u.sender,u.recipient,u.sent_at FROM ('+samples.join(' UNION ALL ')+') u','sample_kind');
- const safe=actions.filter(([kind,sender,recipient,at])=>kinds.includes(kind)&&uid(sender)&&uid(recipient)&&dateTime(at));
- if(!safe.length)return [[],[]];
- const source=safe.map(([kind,sender,recipient,at])=>"SELECT '"+kind+"' AS source_key,"+sender+" AS sender,"+recipient+" AS recipient,'"+at+"' AS sent_at").join(' UNION ALL ');
- const match="SELECT m.MAIL_NO FROM digicafe.mail_data m FORCE INDEX (SOUSHINN_UID_2) WHERE m.SOUSHINN_UID=s.sender AND m.JUSHINN_UID=s.recipient AND m.SOUSHINN_DATE BETWEEN DATE_SUB(s.sent_at, INTERVAL 10 SECOND) AND DATE_ADD(s.sent_at, INTERVAL 10 SECOND) ORDER BY ABS(TIMESTAMPDIFF(SECOND,m.SOUSHINN_DATE,s.sent_at)),m.MAIL_NO LIMIT 1";
- const rows=await mail("SELECT s.source_key AS source_key,m.STYPE_FLG AS message_type,COUNT(*) AS matches FROM ("+source+") s"+
-  " LEFT JOIN digicafe.mail_data m ON m.MAIL_NO=("+match+") GROUP BY s.source_key,m.STYPE_FLG",'source_key');
- const flags=new Map(kinds.map(kind=>[kind,new Set()]));
- const coverage=new Map(kinds.map(kind=>[kind,0]));
- for(const [kind,flag,quantity] of rows){
-  if(!flags.has(kind)||!/^\d{1,3}$/.test(flag))continue;
-  flags.get(kind).add(flag);
-  coverage.set(kind,coverage.get(kind)+number(quantity));
- }
- if(kinds.some(kind=>coverage.get(kind)<4))return [[],[]];
- return kinds.slice(0,2).map(kind=>[...flags.get(kind)].filter(flag=>kinds.every(other=>other===kind||!flags.get(other).has(flag))));
-}
-
-async function readMemberMail(read,ids,operators,[broadcastTypes,manualTypes],observed){
+async function readMemberMail(read,ids,operators,observed){
  const outgoing="m.SOUSHINN_UID=u.uid AND "+memberWindow('m.SOUSHINN_DATE','u.created_at',observed);
  const incoming=operators.length?"m.JUSHINN_UID=u.uid AND m.SOUSHINN_UID IN ("+operators.join(',')+") AND "+memberWindow('m.SOUSHINN_DATE','u.created_at',observed):null;
  const incomingFrom=" FROM digicafe.mail_data m FORCE INDEX (JUSHINN_UID_2) WHERE "+incoming;
- const category=types=>incoming&&types.length?"(SELECT COUNT(*)"+incomingFrom+" AND m.STYPE_FLG IN ("+types.join(',')+"))":"NULL";
  const sql="SELECT u.uid AS member_uid,"+timeKey('u.created_at')+
   ", (SELECT COUNT(*) FROM digicafe.mail_data m FORCE INDEX (SOUSHINN_UID_2) WHERE "+outgoing+") AS member_sent,"+
   (incoming?"(SELECT COUNT(*)"+incomingFrom+"), (SELECT "+timeKey('MAX(m.SOUSHINN_DATE)')+incomingFrom+")":"NULL,NULL")+
-  ","+category(broadcastTypes)+","+category(manualTypes)+" FROM digicafe.user_data u WHERE u.uid IN ("+ids.join(',')+")";
+  " FROM digicafe.user_data u WHERE u.uid IN ("+ids.join(',')+")";
  return read(sql,'member_uid');
 }
 
-async function monthRows(mail,roster,operators,types,observed){
+async function readCategories(ops,records,observed){
+ const members=new Map(records.map(({id,registered})=>[id,registered]));
+ const ids=[...members.keys()];
+ if(!ids.length)return new Map();
+ const membership=ids.map(id=>"'"+id+"'").join(',');
+ const totals=new Map(ids.map(id=>[id,[0,0,0]]));
+ const first=[...members.values()].sort()[0].slice(0,10);
+ for(let start=first;start<=observed.slice(0,10);start=shiftDay(start,4)){
+  const exclusive=shiftDay(start,4)+' 00:00:00';
+  const sql="SELECT '0' AS member_uid,'',0,0,0 UNION ALL "+
+   "SELECT l.param2,"+timeKey('u.created_at')+",SUM(l.send_source='list'),SUM(l.send_source='message'),COUNT(*)"+
+   " FROM digicafe.log_staff_action l FORCE INDEX (idx_lsa_action_created_at) INNER JOIN digicafe.user_data u ON u.uid=CAST(l.param2 AS UNSIGNED)"+
+   " WHERE "+staffSources+" AND "+memberWindow('l.created_at',"'"+start+" 00:00:00'",observed)+" AND l.created_at<'"+exclusive+
+   "' AND l.created_at>=u.created_at AND l.param2 IN ("+membership+") AND l.param1 REGEXP '^[1-9][0-9]*$' AND CHAR_LENGTH(l.param1)<=15"+
+   " GROUP BY l.param2,u.created_at";
+  const rows=await ops(sql,'member_uid');
+  if(!rows.some(([id])=>id==='0'))throw Error('category_window_not_confirmed');
+  for(const [id,registered,broadcast,manual,total] of rows){
+   if(id==='0')continue;
+   if(members.get(id)!==registered){totals.delete(id);continue;}
+   const counts=totals.get(id);
+   if(!counts)continue;
+   counts[0]+=number(broadcast);
+   counts[1]+=number(manual);
+   counts[2]+=number(total);
+  }
+ }
+ return totals;
+}
+
+async function monthRows(mail,ops,roster,operators,observed){
  const ids=[...roster.keys()].sort((a,b)=>+a-+b);
  const output=[];
  for(let offset=0;offset<ids.length;offset+=chunkSize){
   const batch=ids.slice(offset,offset+chunkSize);
-  const sqlRows=await readMemberMail(mail,batch,operators,types,observed);
+  const sqlRows=await readMemberMail(mail,batch,operators,observed);
   const included=new Set();
-  for(const [id,registered,sentVal,receivedVal,rawLast,rawBroadcast,rawManual] of sqlRows){
+  const records=[];
+  for(const [id,registered,sentVal,receivedVal,rawLast] of sqlRows){
    if(!batch.includes(id)||included.has(id)||!dateTime(registered)||registered.slice(0,10)!==roster.get(id))
     throw Error('member_registration_mismatch');
    included.add(id);
@@ -93,9 +95,15 @@ async function monthRows(mail,roster,operators,types,observed){
    const sent=number(sentVal),received=operators.length?number(receivedVal):null;
    const last=received>0?rawLast:'';
    if(received>0&&(!dateTime(last)||last<registered||last>observed))throw Error('invalid_member_mail_time');
-   const broadcast=received!==null&&types[0].length?number(rawBroadcast):null;
-   const manual=received!==null&&types[1].length?number(rawManual):null;
-   if(received!==null&&(broadcast??0)+(manual??0)>received)throw Error('member_mail_category_count');
+   records.push({id,registered,sent,received,last});
+  }
+  let categories=null;
+  try{if(operators.length)categories=await readCategories(ops,records,observed);}
+  catch{console.warn('Member mail: delivery categories could not be verified for part of the cohort.');}
+  for(const {id,registered,sent,received,last} of records){
+   const category=categories?.get(id);
+   // Mail deliveries and actions are different sources. Never claim more categorized deliveries than confirmed receipts.
+   const [broadcast,manual]=received!==null&&category&&category[2]<=received?category:[null,null];
    output.push([id,registered,observed,sent,received??'',broadcast??'',manual??'',last,received===null?'':'confirmed']);
   }
  }
@@ -130,7 +138,7 @@ async function main(){
  const {data}=await sheets.spreadsheets.get({spreadsheetId:book,fields:'sheets(properties(sheetId,title,gridProperties(rowCount)))'});
  const meta=data.sheets.map(sheet=>sheet.properties);
  const months=meta.filter(tab=>/^\d{4}-(0[1-9]|1[0-2])$/.test(tab.title)).map(tab=>tab.title).sort().slice(-2);
- let mail,ops,observed,operators,types;
+ let mail,ops,observed,operators;
  for(const month of months){
   stage='read_roster';
   const prior=meta.find(tab=>tab.title==='mail-'+month);
@@ -158,11 +166,9 @@ async function main(){
    if(!dateTime(observed)||observed>now)throw Error('member_mail_observation_invalid');
    stage='operator_senders';
    operators=await findOperatorSenders(ops,month+'-01',observed);
-   try{types=await calibrateMailTypes(mail,ops,observed);}
-   catch{types=[[],[]];console.warn('Member mail: delivery types could not be verified.');}
   }
   stage='member_mail_rows';
-  const rows=await monthRows(mail,roster,operators,types,observed);
+  const rows=await monthRows(mail,ops,roster,operators,observed);
   stage='write_rollup';
   await writeMonth(sheets,book,month,meta,rows);
  }
