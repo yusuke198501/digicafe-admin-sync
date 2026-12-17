@@ -4,7 +4,7 @@ import { cohortListUrl,parseCohortMembers } from './user-retention.mjs';
 
 const pool=createPartnerReportPool({account:process.env.LOG_ACCOUNT,password:process.env.LOG_PASSWORD,deadline:Date.now()+130000,log:()=>{}});
 const endpoint='https://log.digicafe.jp/partner/list';
-const from='2026-12-14',to='2026-12-15';
+const from='2026-11-20',to='2026-11-23';
 async function main(){
  const initial=await pool.get(endpoint);
  const $=cheerio.load(initial);
@@ -28,13 +28,13 @@ async function main(){
   const found=await pool.get(url.href).then(page=>parseCohortMembers(page,from,to,true));
   console.log(JSON.stringify({keywordExpected:members.filter(member=>member.code===code).length,keywordReturned:found.length,keywordExact:found.every(member=>member.code===code)}));
  }
- for(const hours of ['168','744']) for(const value of ['1','2']){
+ for(const hours of ['168','744']) for(const value of ['1']){
   const url=new URL(href);
   url.searchParams.set('is_nomail',value);
   url.searchParams.set('hours',hours);
   const selected=await pool.get(url.href).then(page=>parseCohortMembers(page,from,to,true));
   const never=new Set(members.filter(({send})=>!send).map(({id})=>id));
-  console.log(JSON.stringify({hours,value,selected:selected.length,exactNeverSent:selected.length===never.size&&selected.every(({id})=>never.has(id))}));
+  console.log(JSON.stringify({hours,value,selected:selected.length,olderSendRecords:members.filter(({send})=>send&&send<'2026-12-10').length,exactNeverSent:selected.length===never.size&&selected.every(({id})=>never.has(id))}));
  }
 }
 await main().catch(error=>{ console.error(safeFetchFailure(error)); process.exitCode=1; });
