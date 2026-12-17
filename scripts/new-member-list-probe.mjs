@@ -46,5 +46,17 @@ async function main(){
  const exactNeverSent=selected.length===never.size&&selected.every(({id})=>never.has(id));
  console.log(JSON.stringify({combinedLink:true,expected:never.size,selected:selected.length,exactNeverSent}));
  if(!exactNeverSent)throw Error('Combined filter mismatch');
+  const member=selected[0];
+  if(!member)throw Error('Test member is unavailable');
+  query.set('uid',member.id);
+  query.set('is_confirmed_identity','0');
+  query.set('is_nomail','0');
+  query.set('hours','48');
+  query.set('keywords','');
+  query.set('regist_start',member.registered);
+  query.set('regist_end',member.registered);
+  const individual=parseCohortMembers(await pool.get(endpoint+'?'+query),member.registered,member.registered);
+  console.log(JSON.stringify({individualLink:true,matched:individual.length===1&&individual[0].id===member.id}));
+  if(individual.length!==1||individual[0].id!==member.id)throw Error('Individual filter mismatch');
 }
 await main().catch(error=>{ console.error(safeFetchFailure(error)); process.exitCode=1; });
