@@ -57,38 +57,40 @@ export function parseMemberDetails(html,members,senders){
  return details;
 }
 
-export function memberDetailsGrid(details,from,to,observed,broadcast=false){
+export function memberDetailsGrid(details,from,to,observed,kind='verified'){
  const groups=new Map();
  for(let day=from;day<=to;day=addDay(day))groups.set(day,[]);
  for(const member of details){
   const group=groups.get(member.day);
   if(!group)throw Error('会員明細の登録日が対象外です。');
   const row=[member.day,observed,member.id,member.code,member.login,member.sent,member.paid];
-  if(broadcast)row.push('',member.replied,member.verified);
+  if(kind==='broadcast')row.push('',member.replied,member.verified);
+  if(kind==='login')row.push('',member.loggedIn??'',member.verified);
   group.push(row);
  }
- const columns=broadcast?[...headers.slice(0,7),'同報受信人数','同報返信','年齢確認済み']:headers;
+ const columns=kind==='broadcast'?[...headers.slice(0,7),'同報受信人数','同報返信','年齢確認済み']:
+  kind==='login'?[...headers.slice(0,7),'会員数','当日ログイン','年齢確認済み']:headers;
  return [columns,...[...groups].flatMap(([day,members])=>{
   const marker=[day,observed,'','','','','',members.length];
-  if(broadcast)marker.push('',true);
+  if(kind==='broadcast')marker.push('',true);
   return [marker,...members];
  })];
 }
 
-export async function writeMemberDetails(sheets,book,details,from,to,observed,broadcast=false){
+export async function writeMemberDetails(sheets,book,details,from,to,observed,kind='verified'){
  if(!book)return;
  const month=from.slice(0,7);
  if(month!==to.slice(0,7))throw Error('月をまたぐ会員明細は分けて保存してください。');
- const title=broadcast?'broadcast-'+month:month;
- const grid=memberDetailsGrid(details,from,to,observed,broadcast);
+ const title=kind==='verified'?month:kind+'-'+month;
+ const grid=memberDetailsGrid(details,from,to,observed,kind);
  const [columns]=grid;
- const lastColumn=broadcast?'J':'H';
+ const lastColumn=kind==='verified'?'H':'J';
  const {data:meta}=await sheets.spreadsheets.get({spreadsheetId:book,fields:'sheets(properties(sheetId,title,gridProperties))'});
  const tab=meta.sheets?.find(sheet=>sheet.properties.title===title)?.properties;
- const sheetId=tab?.sheetId??Number((broadcast?'21':'18')+month.replace('-',''));
- const currentLastColumn=broadcast&&tab?.gridProperties.columnCount<columns.length?'I':lastColumn;
+ const sheetId=tab?.sheetId??Number(({verified:'18',broadcast:'21',login:'22'})[kind]+month.replace('-',''));
+ const currentLastColumn=kind==='broadcast'&&tab?.gridProperties.columnCount<columns.length?'I':lastColumn;
  const prior=tab?(await sheets.spreadsheets.values.get({spreadsheetId:book,range:`'${title}'!A1:${currentLastColumn}${tab.gridProperties.rowCount}`,valueRenderOption:'UNFORMATTED_VALUE'})).data.values??[]:[];
- if(prior.length&&!columns.every((header,index)=>prior[0]?.[index]===header||(broadcast&&index===9&&prior[0]?.[index]===undefined)))
+ if(prior.length&&!columns.every((header,index)=>prior[0]?.[index]===header||(kind==='broadcast'&&index===9&&prior[0]?.[index]===undefined)))
   throw Error('会員明細の保存先を確認できません。');
  if(prior.some(row=>row[0]>=from&&row[0]<=to&&row[1]>observed))throw Error('取得済みの会員明細の方が新しい状態です。');
  const rows=[columns,...[...prior.slice(1).filter(row=>row[0]<from||row[0]>to),...grid.slice(1)].sort((a,b)=>a[0].localeCompare(b[0]))];
@@ -104,7 +106,7 @@ export async function writeMemberDetails(sheets,book,details,from,to,observed,br
  const result=await sheets.spreadsheets.values.get({spreadsheetId:book,range:`'${title}'!A1:${lastColumn}${lastRow}`,valueRenderOption:'UNFORMATTED_VALUE'});
  const trim=row=>{const end=row.findLastIndex(value=>value!==''&&value!=null);return row.slice(0,end+1);};
  if(JSON.stringify((result.data.values??[]).map(trim))!==JSON.stringify(rows.map(trim)))throw Error('会員明細を保存後に照合できませんでした。');
- console.log(`${broadcast?'Broadcast recipient':'Verified member'} details: ${from} to ${to}; ${details.length} records.`);
+ console.log(`${kind} member details: ${from} to ${to}; ${details.length} records.`);
 }
 
 async function main(){

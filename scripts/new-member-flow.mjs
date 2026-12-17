@@ -55,6 +55,11 @@ export function broadcastReplyState(broadcast,id,registered){
  return messages.length?messages.some(({reply})=>reply!==null):null;
 }
 
+function sameDayLogin(member,day){
+ if(!member.loginKnown||(member.login&&member.login>day))return null;
+ return member.login===day;
+}
+
 export function cohortRows({from,to,observed,members,verified,payments,broadcast,verifiedSendStates=null}){
  const byDate=new Map();
  for(let day=from;day<=to;day=addDays(day,1))byDate.set(day,new Map());
@@ -86,10 +91,11 @@ export function cohortRows({from,to,observed,members,verified,payments,broadcast
     if(sent===false)row[11]++;
    }
   }
-  if(verified!==null&&member.loginKnown){
+  if(verified!==null){
+   const loggedIn=sameDayLogin(member,observationDay);
    const loginIndex=ageVerified?14:12;
-   if(member.login===observationDay)row[loginIndex]++;
-   else if(!member.login||member.login<observationDay)row[loginIndex+1]++;
+   if(loggedIn===true)row[loginIndex]++;
+   if(loggedIn===false)row[loginIndex+1]++;
   }
   if(covered){
    const replied=broadcastReplyState(broadcast,id,registered);
@@ -169,12 +175,19 @@ async function main(){
  const verifiedSendStates=new Map(verifiedDetails.map(({id,sent})=>[id,sent]));
  const rows=cohortRows({from,to,observed,members,verified,payments,broadcast,verifiedSendStates});
  if(detailsBook){
-  const recipients=parseMemberDetails(membersHtml,members,senders).flatMap(member=>{
+  const memberDetails=parseMemberDetails(membersHtml,members,senders);
+  const recipients=memberDetails.flatMap(member=>{
    const replied=broadcastReplyState(broadcast,member.id,member.day);
    return replied===null?[]:[{...member,replied,verified:verified.has(member.id)}];
   });
-  await writeMemberDetails(sheets,detailsBook,recipients,from,broadcast.observed.slice(0,10),observed,true);
+  const loginByMember=new Map(members.map(member=>[member.id,{day:member.login,loggedIn:sameDayLogin(member,day)}]));
+  const loginDetails=memberDetails.map(member=>{
+   const login=loginByMember.get(member.id);
+   return {...member,login:member.login||login.day||'',loggedIn:login.loggedIn,verified:verified.has(member.id)};
+  });
+  await writeMemberDetails(sheets,detailsBook,recipients,from,broadcast.observed.slice(0,10),observed,'broadcast');
   await writeMemberDetails(sheets,detailsBook,verifiedDetails,from,to,observed);
+  await writeMemberDetails(sheets,detailsBook,loginDetails,from,to,observed,'login');
  }
  await writeSnapshot(sheets,process.env.SPREADSHEET_ID,rows);
  const received=rows.flatMap(row=>JSON.parse(row[3])).reduce((sum,row)=>sum+(row[3]??0),0);
