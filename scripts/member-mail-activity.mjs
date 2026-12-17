@@ -1,4 +1,5 @@
 import {google} from 'googleapis';
+import {pathToFileURL} from 'node:url';
 import {openReader} from './daily-reply-within-24h.mjs';
 import {jstTimestamp} from './sync-sheet8.js';
 import {packedDays,readDailyMailbox,readFirstMail,shiftDay,timelineHeaders,unpackDays} from './member-mail-timeline.mjs';
@@ -16,7 +17,7 @@ const staffSources="l.action='send_message' AND l.send_source IN ('list','messag
 const chunkSize=275;
 let stage='open_destination';
 
-async function findOperatorSenders(read,from,observed){
+export async function findOperatorSenders(read,from,observed){
  const senders=new Set();
  for(let start=from;start<=observed.slice(0,10);start=shiftDay(start,3)){
   stage='operator_senders_'+start.replaceAll('-','_');
@@ -236,7 +237,7 @@ async function main(){
  }
 }
 
-try{await main();}catch(error){
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)try{await main();}catch(error){
  const reason=error instanceof Error&&/^[a-z0-9_]+$/.test(error.message)?error.message:error?.name??'collection_failed';
  console.error(JSON.stringify({module:'member-mail',stage,reason,httpStatus:error?.response?.status}));
  process.exitCode=1;

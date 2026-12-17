@@ -62,16 +62,18 @@ export async function readDailyMailbox(read,records,operators,observed){
  return totals;
 }
 
-function firstMailSQL(ids,operators,observed){
+function firstMailSQL(ids,operators,observed,onlyLatest){
  if(!ids.every(uid)||!operators.every(uid)||!stamp(observed))throw Error('member_mail_sequence_scope_invalid');
  const outgoing="SELECT x.MAIL_NO FROM digicafe.mail_data x FORCE INDEX (SOUSHINN_UID_2) WHERE x.SOUSHINN_UID=u.uid AND x.SOUSHINN_DATE>=u.created_at AND x.SOUSHINN_DATE<='"+observed+"' ORDER BY x.SOUSHINN_DATE,x.MAIL_NO LIMIT 1";
  const incoming=same=>"SELECT x.MAIL_NO FROM digicafe.mail_data x FORCE INDEX (JUSHINN_UID_2) WHERE x.JUSHINN_UID=u.uid AND x.SOUSHINN_UID IN ("+operators.join(',')+")"+
   (same?" AND x.SOUSHINN_UID=f.JUSHINN_UID":"")+" AND x.SOUSHINN_DATE>=u.created_at AND x.SOUSHINN_DATE<=f.SOUSHINN_DATE"+
   " AND (x.SOUSHINN_DATE<f.SOUSHINN_DATE OR x.MAIL_NO<f.MAIL_NO) ORDER BY x.SOUSHINN_DATE DESC,x.MAIL_NO DESC LIMIT 1";
  return "SELECT u.uid AS member_uid,"+hhmm('f.SOUSHINN_DATE')+",f.MAIL_NO,f.JUSHINN_UID,"+
-  (operators.length?hhmm('p.SOUSHINN_DATE')+",p.MAIL_NO,p.SOUSHINN_UID,"+hhmm('s.SOUSHINN_DATE')+",s.MAIL_NO,s.SOUSHINN_UID":"NULL,NULL,NULL,NULL,NULL,NULL")+
+  (operators.length?hhmm('p.SOUSHINN_DATE')+",p.MAIL_NO,p.SOUSHINN_UID":"NULL,NULL,NULL")+","+
+  (operators.length&&!onlyLatest?hhmm('s.SOUSHINN_DATE')+",s.MAIL_NO,s.SOUSHINN_UID":"NULL,NULL,NULL")+","+hhmm('u.created_at')+
   " FROM digicafe.user_data u LEFT JOIN digicafe.mail_data f ON f.MAIL_NO=("+outgoing+")"+
-  (operators.length?" LEFT JOIN digicafe.mail_data p ON p.MAIL_NO=("+incoming(false)+") LEFT JOIN digicafe.mail_data s ON s.MAIL_NO=("+incoming(true)+")":"")+
+  (operators.length?" LEFT JOIN digicafe.mail_data p ON p.MAIL_NO=("+incoming(false)+")":"")+
+  (operators.length&&!onlyLatest?" LEFT JOIN digicafe.mail_data s ON s.MAIL_NO=("+incoming(true)+")":"")+
   " WHERE u.uid IN ("+ids.join(',')+")";
 }
 
@@ -90,21 +92,28 @@ async function classifyPrevious(ops,candidates){
  }
 }
 
-export async function readFirstMail(mail,ops,records,operators,observed){
- const selected=records.filter(({sent})=>sent>0);
+export async function readFirstMail(mail,ops,records,operators,observed,{includeUnsent=false,onlyLatest=false}={}){
+ const selected=includeUnsent?records:records.filter(({sent})=>sent>0);
  const found=new Map(),candidates=[];
  for(let offset=0;offset<selected.length;offset+=120){
   const batch=selected.slice(offset,offset+120);
   const ids=batch.map(({id})=>id);
-  const sql=firstMailSQL(ids,operators,observed);
-  for(const [id,sentAt,sentId,recipient,priorAt,priorId,priorFrom,sameAt,sameId,sameFrom] of await mail(sql,marker)){
-   if(!ids.includes(id)||found.has(id)||!stamp(sentAt)||!mailId(sentId)||!uid(recipient))throw Error('member_mail_first_invalid');
+  const sql=firstMailSQL(ids,operators,observed,onlyLatest);
+  for(const [id,sentAt,sentId,recipient,priorAt,priorId,priorFrom,sameAt,sameId,sameFrom,actualRegistration] of await mail(sql,marker)){
+   if(!ids.includes(id)||found.has(id))throw Error('member_mail_first_invalid');
    const {registered}=batch.find(record=>record.id===id);
-   if(sentAt<registered||sentAt>observed)throw Error('member_mail_first_outside_period');
+   if(includeUnsent&&(!stamp(actualRegistration)||actualRegistration.slice(0,10)!==registered))continue;
+   const registeredAt=includeUnsent?actualRegistration:registered;
+   if(includeUnsent&&(sentId==null||sentId===''||sentId==='NULL')){
+    found.set(id,{sent:null,previous:[]});
+    continue;
+   }
+   if(!stamp(sentAt)||!mailId(sentId)||!uid(recipient))throw Error('member_mail_first_invalid');
+   if(sentAt<registeredAt||sentAt>observed)throw Error('member_mail_first_outside_period');
    const previous=[];
    for(const [at,number,from] of [[sameAt,sameId,sameFrom],[priorAt,priorId,priorFrom]]){
     if(!mailId(number)||previous.some(item=>item.number===number))continue;
-    if(!stamp(at)||at<registered||at>sentAt||(at===sentAt&&BigInt(number)>=BigInt(sentId))||!uid(from))
+    if(!stamp(at)||at<registeredAt||at>sentAt||(at===sentAt&&BigInt(number)>=BigInt(sentId))||!uid(from))
      throw Error('member_mail_prior_invalid');
     const item={at,number,from,to:id,same:from===recipient,kind:'unknown'};
     previous.push(item);
@@ -113,7 +122,7 @@ export async function readFirstMail(mail,ops,records,operators,observed){
    found.set(id,{sent:[sentAt,sentId],previous});
   }
  }
- if(found.size!==selected.length)throw Error('member_mail_first_missing');
+ if(!includeUnsent&&found.size!==selected.length)throw Error('member_mail_first_missing');
  try{await classifyPrevious(ops,candidates);}
  catch{console.warn('Member mail: some preceding message categories are unknown.');}
  const timelines=new Map();
