@@ -1,4 +1,4 @@
-name: December 16 deposit reconciliation (read-only)
+name: Verify new member list filters (read-only)
 on:
   workflow_dispatch:
 permissions:
@@ -21,8 +21,8 @@ jobs:
         with:
           node-version: 22
       - run: npm install --ignore-scripts --no-audit --no-fund
-      - name: Read payment and departure details
+      - name: Verify list filters and columns
         env:
-          ADMIN_DIGICAFE_USERNAME: ${{ secrets.ADMIN_DIGICAFE_USERNAME }}
-          ADMIN_DIGICAFE_PASSWORD: ${{ secrets.ADMIN_DIGICAFE_PASSWORD }}
-        run: node scripts/dec16-deposit-readonly.mjs
+          LOG_ACCOUNT: ${{ secrets.LOG_ACCOUNT }}
+          LOG_PASSWORD: ${{ secrets.LOG_PASSWORD }}
+        run: node scripts/new-member-list-probe.mjs
