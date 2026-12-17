@@ -1,4 +1,4 @@
-name: Initialize the restricted verified member detail workbook
+name: Verify access to the restricted member workbook
 on:
   workflow_dispatch:
 permissions:
@@ -21,10 +21,8 @@ jobs:
         with:
           node-version: 22
       - run: npm install --ignore-scripts --no-audit --no-fund
-      - name: Read verified members and initialize the restricted workbook
+      - name: Read the restricted workbook with a read-only token
         env:
-          LOG_ACCOUNT: ${{ secrets.LOG_ACCOUNT }}
-          LOG_PASSWORD: ${{ secrets.LOG_PASSWORD }}
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           DC_MEMBER_DETAILS_SPREADSHEET_ID: '1vMU-I1u4JkgjpZyFH45AYL8QH5KNsEpNlgVvJncuHM8'
-        run: node scripts/new-member-details.mjs
+        run: node scripts/check-restricted-sheet-read.mjs
