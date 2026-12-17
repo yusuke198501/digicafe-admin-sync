@@ -4,7 +4,7 @@ import { cohortListUrl,parseCohortMembers } from './user-retention.mjs';
 
 const pool=createPartnerReportPool({account:process.env.LOG_ACCOUNT,password:process.env.LOG_PASSWORD,deadline:Date.now()+130000,log:()=>{}});
 const endpoint='https://log.digicafe.jp/partner/list';
-const from='2026-11-20',to='2026-11-23';
+const from='2026-12-14',to='2026-12-15';
 async function main(){
  const initial=await pool.get(endpoint);
  const $=cheerio.load(initial);
@@ -28,13 +28,18 @@ async function main(){
   const found=await pool.get(url.href).then(page=>parseCohortMembers(page,from,to,true));
   console.log(JSON.stringify({keywordExpected:members.filter(member=>member.code===code).length,keywordReturned:found.length,keywordExact:found.every(member=>member.code===code)}));
  }
- for(const hours of ['168','744']) for(const value of ['1']){
-  const url=new URL(href);
-  url.searchParams.set('is_nomail',value);
-  url.searchParams.set('hours',hours);
-  const selected=await pool.get(url.href).then(page=>parseCohortMembers(page,from,to,true));
-  const never=new Set(members.filter(({send})=>!send).map(({id})=>id));
-  console.log(JSON.stringify({hours,value,selected:selected.length,olderSendRecords:members.filter(({send})=>send&&send<'2026-12-10').length,exactNeverSent:selected.length===never.size&&selected.every(({id})=>never.has(id))}));
+ const codeForFilter=members.find(({code,send})=>code&&!send)?.code;
+ if(!codeForFilter)throw Error('No matching test cohort');
+ const query=new URLSearchParams({mode:'1',sex:'0',is_paying:'0',is_confirmed_identity:'1',keywords:codeForFilter,
+  regist_start:from,regist_end:to,login_start:'',login_end:'',all_area:'1',all_marriage:'1',all_sm:'1',
+  hours:'744',is_nomail:'1',is_log_post:'0',is_bulletin_broad_post:'0',is_profile_image:'0',is_block_user:'0',sum:'この条件で集計'});
+ for(const [key,limit] of [['area[]',49],['marriage[]',7],['sm[]',7]]){
+  for(let i=0;i<limit;i++)query.append(key,String(i));
  }
+ const selected=await pool.get(endpoint+'?'+query).then(page=>parseCohortMembers(page,from,to,true));
+ const never=new Set(members.filter(({code,send})=>code===codeForFilter&&!send).map(({id})=>id));
+ const exactNeverSent=selected.length===never.size&&selected.every(({id})=>never.has(id));
+ console.log(JSON.stringify({combinedLink:true,expected:never.size,selected:selected.length,exactNeverSent}));
+ if(!exactNeverSent)throw Error('Combined filter mismatch');
 }
 await main().catch(error=>{ console.error(safeFetchFailure(error)); process.exitCode=1; });
