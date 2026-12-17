@@ -1,24 +1,12 @@
-name: DC 24-hour reply rate
+name: Inspect member mail sources (read-only)
 on:
-  schedule:
-    - cron: '10 16 * * *'
-    # Retry at 02:37 JST. The collector skips send dates already saved.
-    - cron: '37 17 * * *'
   workflow_dispatch:
-    inputs:
-      report_date:
-        description: Recalculate a send date (YYYY-MM-DD) or hourly male mail (mail-hours:YYYY-MM-DD:YYYY-MM-DD)
-        required: false
-        type: string
 permissions:
   contents: read
-concurrency:
-  group: dc-reply-within-24-hours
-  cancel-in-progress: false
 jobs:
-  update:
+  inspect:
     runs-on: [self-hosted, Windows, X64, UF-0049]
-    timeout-minutes: 12
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@v5
         with:
@@ -28,13 +16,11 @@ jobs:
           node-version: '22'
           package-manager-cache: false
       - run: npm ci --omit=dev
-      - name: Query both sources and verify the saved aggregates
+      - name: Read column definitions and source categories
         shell: powershell
         env:
           DC_SEND_LOG_MYSQL_USER: ${{ secrets.DC_SEND_LOG_MYSQL_USER }}
           DC_SEND_LOG_MYSQL_PASSWORD: ${{ secrets.DC_SEND_LOG_MYSQL_PASSWORD }}
           DC_MAIL_DETAIL_MYSQL_USER: ${{ secrets.DC_MAIL_DETAIL_MYSQL_USER }}
           DC_MAIL_DETAIL_MYSQL_PASSWORD: ${{ secrets.DC_MAIL_DETAIL_MYSQL_PASSWORD }}
-          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
-          REPLY24_DAY: ${{ inputs.report_date }}
-        run: node scripts/daily-reply-within-24h.mjs
+        run: node scripts/member-mail-source-probe.mjs
