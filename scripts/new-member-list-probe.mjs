@@ -17,7 +17,7 @@ async function main(){
  const table=list('table').filter((_,e)=>list(e).find('tr').first().text().includes('保持Pt'));
  const headers=table.find('tr').first().children('th,td').map((_,c)=>list(c).text().trim()).get();
  const emptySend=members.filter(({send})=>!send).length;
- console.log(JSON.stringify({sendLabels:form.find('[name="is_sent"],[name="sent_count_max"],[name="from_member_id"]').toArray().map(e=>[e.attribs.name,$(e).parent().parent().text().replace(/\s+/g,' ').trim().slice(0,200)]),sendHeader:table.find('tr').first().children('th,td').filter((_,e)=>list(e).text().trim()==='最終送信').find('a').attr('href')??null}));
+ console.log(JSON.stringify({sendLabels:form.find('[name="is_nomail"],[name="hours"]').toArray().map(e=>[e.attribs.name,e.attribs.value??'',$(e).parent().text().replace(/\s+/g,' ').trim().slice(0,150)])}));
  console.log(JSON.stringify({headers,total:members.length,emptySend,
   verifiedRadio:form.find('[name="is_confirmed_identity"]').map((_,e)=>[e.attribs.value,'checked' in e.attribs]).get(),
   blankFilterParams:[...new URL(href).searchParams].filter(([k,v])=>k.endsWith('[]')).reduce((acc,[k])=>({...acc,[k]:(acc[k]||0)+1}),{})}));
@@ -28,12 +28,13 @@ async function main(){
   const found=await pool.get(url.href).then(page=>parseCohortMembers(page,from,to,true));
   console.log(JSON.stringify({keywordExpected:members.filter(member=>member.code===code).length,keywordReturned:found.length,keywordExact:found.every(member=>member.code===code)}));
  }
- for(const [key,value] of [['sent_count_max','1'],['message_sent_end','1900-01-01']]){
+ for(const hours of ['168','744']) for(const value of ['1','2']){
   const url=new URL(href);
-  url.searchParams.set(key,value);
+  url.searchParams.set('is_nomail',value);
+  url.searchParams.set('hours',hours);
   const selected=await pool.get(url.href).then(page=>parseCohortMembers(page,from,to,true));
   const never=new Set(members.filter(({send})=>!send).map(({id})=>id));
-  console.log(JSON.stringify({key,value,selected:selected.length,exactNeverSent:selected.length===never.size&&selected.every(({id})=>never.has(id))}));
+  console.log(JSON.stringify({hours,value,selected:selected.length,exactNeverSent:selected.length===never.size&&selected.every(({id})=>never.has(id))}));
  }
 }
 await main().catch(error=>{ console.error(safeFetchFailure(error)); process.exitCode=1; });
