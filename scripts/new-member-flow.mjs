@@ -72,13 +72,20 @@ export function cohortRows({from,to,observed,members,verified,payments,broadcast
   const code=member.code??'';
   const day=byDate.get(registered);
   const covered=hasBroadcast(registered);
-  const row=day.get(code)??[code,0,verified===null?null:0,covered?0:null,covered?0:null,payments===null?null:0,0,0];
+  const hasVerifiedCoverage=covered&&verified!==null;
+  const row=day.get(code)??[code,0,verified===null?null:0,covered?0:null,covered?0:null,payments===null?null:0,0,0,
+   hasVerifiedCoverage?0:null,hasVerifiedCoverage?0:null];
   row[1]++;
-  if(verified?.has(id))row[2]++;
+  const ageVerified=verified?.has(id);
+  if(ageVerified)row[2]++;
   if(covered){
    const replied=broadcastReplyState(broadcast,id,registered);
    if(replied!==null)row[3]++;
    if(replied===true)row[4]++;
+   if(ageVerified&&replied!==null){
+    row[8]++;
+    if(!replied)row[9]++;
+   }
   }
   if(payments?.has(id))row[5]++;
   const seventhDay=addDays(registered,7);
@@ -149,7 +156,7 @@ async function main(){
  if(detailsBook){
   const recipients=parseMemberDetails(membersHtml,members,senders).flatMap(member=>{
    const replied=broadcastReplyState(broadcast,member.id,member.day);
-   return replied===null?[]:[{...member,replied}];
+   return replied===null?[]:[{...member,replied,verified:verified.has(member.id)}];
   });
   await writeMemberDetails(sheets,detailsBook,recipients,from,broadcast.observed.slice(0,10),observed,true);
  }

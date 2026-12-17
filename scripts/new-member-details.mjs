@@ -64,11 +64,15 @@ export function memberDetailsGrid(details,from,to,observed,broadcast=false){
   const group=groups.get(member.day);
   if(!group)throw Error('会員明細の登録日が対象外です。');
   const row=[member.day,observed,member.id,member.code,member.login,member.sent,member.paid];
-  if(broadcast)row.push('',member.replied);
+  if(broadcast)row.push('',member.replied,member.verified);
   group.push(row);
  }
- const columns=broadcast?[...headers.slice(0,7),'同報受信人数','同報返信']:headers;
- return [columns,...[...groups].flatMap(([day,members])=>[[day,observed,'','','','','',members.length],...members])];
+ const columns=broadcast?[...headers.slice(0,7),'同報受信人数','同報返信','年齢確認済み']:headers;
+ return [columns,...[...groups].flatMap(([day,members])=>{
+  const marker=[day,observed,'','','','','',members.length];
+  if(broadcast)marker.push('',true);
+  return [marker,...members];
+ })];
 }
 
 export async function writeMemberDetails(sheets,book,details,from,to,observed,broadcast=false){
@@ -78,18 +82,22 @@ export async function writeMemberDetails(sheets,book,details,from,to,observed,br
  const title=broadcast?'broadcast-'+month:month;
  const grid=memberDetailsGrid(details,from,to,observed,broadcast);
  const [columns]=grid;
- const lastColumn=broadcast?'I':'H';
+ const lastColumn=broadcast?'J':'H';
  const {data:meta}=await sheets.spreadsheets.get({spreadsheetId:book,fields:'sheets(properties(sheetId,title,gridProperties))'});
  const tab=meta.sheets?.find(sheet=>sheet.properties.title===title)?.properties;
  const sheetId=tab?.sheetId??Number((broadcast?'21':'18')+month.replace('-',''));
- const prior=tab?(await sheets.spreadsheets.values.get({spreadsheetId:book,range:`'${title}'!A1:${lastColumn}${tab.gridProperties.rowCount}`,valueRenderOption:'UNFORMATTED_VALUE'})).data.values??[]:[];
- if(prior.length&&!columns.every((header,index)=>prior[0]?.[index]===header))throw Error('会員明細の保存先を確認できません。');
+ const currentLastColumn=broadcast&&tab?.gridProperties.columnCount<columns.length?'I':lastColumn;
+ const prior=tab?(await sheets.spreadsheets.values.get({spreadsheetId:book,range:`'${title}'!A1:${currentLastColumn}${tab.gridProperties.rowCount}`,valueRenderOption:'UNFORMATTED_VALUE'})).data.values??[]:[];
+ if(prior.length&&!columns.every((header,index)=>prior[0]?.[index]===header||(broadcast&&index===9&&prior[0]?.[index]===undefined)))
+  throw Error('会員明細の保存先を確認できません。');
  if(prior.some(row=>row[0]>=from&&row[0]<=to&&row[1]>observed))throw Error('取得済みの会員明細の方が新しい状態です。');
  const rows=[columns,...[...prior.slice(1).filter(row=>row[0]<from||row[0]>to),...grid.slice(1)].sort((a,b)=>a[0].localeCompare(b[0]))];
  const lastRow=Math.max(rows.length,prior.length);
  const requests=[];
  if(!tab)requests.push({addSheet:{properties:{title,sheetId,gridProperties:{rowCount:lastRow,columnCount:columns.length,frozenRowCount:1}}}});
  else if(tab.gridProperties.rowCount<lastRow)requests.push({appendDimension:{sheetId,dimension:'ROWS',length:lastRow-tab.gridProperties.rowCount}});
+ if(tab&&tab.gridProperties.columnCount<columns.length)
+  requests.push({appendDimension:{sheetId,dimension:'COLUMNS',length:columns.length-tab.gridProperties.columnCount}});
  requests.push({updateCells:{range:{sheetId,startRowIndex:0,endRowIndex:lastRow,startColumnIndex:0,endColumnIndex:columns.length},fields:'userEnteredValue',
   rows:rows.map(row=>({values:row.map(value=>({userEnteredValue:typeof value==='number'?{numberValue:value}:typeof value==='boolean'?{boolValue:value}:{stringValue:value}}))}))}});
  await sheets.spreadsheets.batchUpdate({spreadsheetId:book,requestBody:{requests}});
