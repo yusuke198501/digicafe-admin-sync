@@ -190,8 +190,9 @@ async function main(){
   const timelineTitle='mail-days-'+month;
   const previousTimeline=meta.find(tab=>tab.title===timelineTitle);
   if(prior&&previousTimeline&&process.env.MEMBER_MAIL_FORCE!=='true'){
-   const previous=(await sheets.spreadsheets.values.get({spreadsheetId:book,range:`'mail-${month}'!C2:C2`,valueRenderOption:'UNFORMATTED_VALUE'})).data.values?.[0]?.[0];
-   if(typeof previous==='string'&&previous.slice(0,10)===now.slice(0,10))continue;
+   const current=(await sheets.spreadsheets.values.batchGet({spreadsheetId:book,
+    ranges:[`'mail-${month}'!C2:C2`,`'${timelineTitle}'!C2:C2`],valueRenderOption:'UNFORMATTED_VALUE'})).data.valueRanges??[];
+   if(current.length===2&&current.every(result=>typeof result.values?.[0]?.[0]==='string'&&result.values[0][0].slice(0,10)===now.slice(0,10)))continue;
   }
   const {data:values}=await sheets.spreadsheets.values.get({spreadsheetId:book,range:`'${month}'!A1:C`,valueRenderOption:'UNFORMATTED_VALUE'});
   const [header,...records]=values.values??[];
