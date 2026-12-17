@@ -28,12 +28,23 @@ try{
   openReader(2,process.env.DC_MAIL_DETAIL_MYSQL_USER,process.env.DC_MAIL_DETAIL_MYSQL_PASSWORD),
   openReader(1,process.env.DC_SEND_LOG_MYSQL_USER,process.env.DC_SEND_LOG_MYSQL_PASSWORD),
  ]);
+ const trial=[];
  for(const kind of ['list','message','get_users']){
   const sent=await ops("SELECT l.param1 AS from_uid,l.param2,l.created_at FROM digicafe.log_staff_action l WHERE l.action='send_message' AND l.send_source='"+kind+"' AND l.created_at>='2026-12-16 12:00:00' AND l.created_at<'2026-12-17 00:00:00' ORDER BY l.created_at LIMIT 12",'from_uid');
   const safe=sent.filter(([from,to,at])=>/^[1-9]\d{0,14}$/.test(from)&&/^[1-9]\d{0,14}$/.test(to)&&/^2026-12-16 \d\d:\d\d:\d\d$/.test(at));
   const parts=safe.map(([from,to,at])=>"SELECT "+from+" AS sender,"+to+" AS recipient,'"+at+"' AS sent_at").join(' UNION ALL ');
-  if(!parts){console.log(JSON.stringify({kind,sampled:sent.length,matched:0,exact:0}));continue;}
-  const [[matched,exact]]=await mail("SELECT SUM(EXISTS(SELECT 1 FROM digicafe.mail_data m FORCE INDEX (SOUSHINN_UID_2) WHERE m.SOUSHINN_UID=s.sender AND m.JUSHINN_UID=s.recipient AND m.SOUSHINN_DATE BETWEEN DATE_SUB(s.sent_at, INTERVAL 10 SECOND) AND DATE_ADD(s.sent_at, INTERVAL 10 SECOND))) AS matched_mail,SUM(EXISTS(SELECT 1 FROM digicafe.mail_data m FORCE INDEX (SOUSHINN_UID_2) WHERE m.SOUSHINN_UID=s.sender AND m.JUSHINN_UID=s.recipient AND m.SOUSHINN_DATE=s.sent_at)) AS exact FROM ("+parts+") s",'matched_mail');
-  console.log(JSON.stringify({kind,sampled:sent.length,matched,exact}));
+  if(!parts){trial.push({kind,profiles:[]});continue;}
+  const pick="SELECT m.MAIL_NO FROM digicafe.mail_data m FORCE INDEX (SOUSHINN_UID_2) WHERE m.SOUSHINN_UID=s.sender AND m.JUSHINN_UID=s.recipient AND m.SOUSHINN_DATE BETWEEN DATE_SUB(s.sent_at, INTERVAL 10 SECOND) AND DATE_ADD(s.sent_at, INTERVAL 10 SECOND) ORDER BY ABS(TIMESTAMPDIFF(SECOND,m.SOUSHINN_DATE,s.sent_at)), m.MAIL_NO LIMIT 1";
+  const flags=await mail("SELECT m.STYPE_FLG AS message_type,m.SOUSHINN_OP_FLG,m.JUSHINN_OP_FLG,u.chara,u.digichara,COUNT(*) FROM ("+parts+") s LEFT JOIN digicafe.mail_data m ON m.MAIL_NO=("+pick+") LEFT JOIN digicafe.user_data u ON u.uid=s.sender GROUP BY 1,2,3,4,5",'message_type');
+  trial.push({kind,profiles:flags.map(row=>row.slice(0,5))});
  }
+ const distinct=(rows,index)=>new Set(rows.map(row=>row[index]));
+ const disjoint=index=>{
+  const bulk=distinct(trial[0].profiles,index),manual=distinct(trial[1].profiles,index);
+  return bulk.size>0&&manual.size>0&&[...bulk].every(value=>value!==''&&value!=='NULL'&&!manual.has(value));
+ };
+ const allProfiles=trial.flatMap(item=>item.profiles);
+ console.log(JSON.stringify({verifiedDeliverySamples:allProfiles.length>0&&allProfiles.every(row=>row[0]!==''&&row[0]!=='NULL'),
+  exclusiveTypeFlag:disjoint(0),exclusiveSentFlag:disjoint(1),
+  describesOperator:allProfiles.length>0&&allProfiles.every(row=>row[3]==='1'||row[4]==='1')}));
 }catch(error){console.error(JSON.stringify({matches:false,reason:/^[a-z0-9_]+$/.test(error?.message)?error.message:'probe_failed'}));process.exitCode=1;}
