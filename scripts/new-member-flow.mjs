@@ -55,7 +55,7 @@ export function broadcastReplyState(broadcast,id,registered){
  return messages.length?messages.some(({reply})=>reply!==null):null;
 }
 
-export function cohortRows({from,to,observed,members,verified,payments,broadcast}){
+export function cohortRows({from,to,observed,members,verified,payments,broadcast,verifiedSendStates=null}){
  const byDate=new Map();
  for(let day=from;day<=to;day=addDays(day,1))byDate.set(day,new Map());
  const ids=new Set();
@@ -74,10 +74,17 @@ export function cohortRows({from,to,observed,members,verified,payments,broadcast
   const covered=hasBroadcast(registered);
   const hasVerifiedCoverage=covered&&verified!==null;
   const row=day.get(code)??[code,0,verified===null?null:0,covered?0:null,covered?0:null,payments===null?null:0,0,0,
-   hasVerifiedCoverage?0:null,hasVerifiedCoverage?0:null];
+   hasVerifiedCoverage?0:null,hasVerifiedCoverage?0:null,verifiedSendStates?0:null,verifiedSendStates?0:null];
   row[1]++;
   const ageVerified=verified?.has(id);
-  if(ageVerified)row[2]++;
+  if(ageVerified){
+   row[2]++;
+   if(verifiedSendStates){
+    const sent=verifiedSendStates.get(id);
+    if(sent===true)row[10]++;
+    if(sent===false)row[11]++;
+   }
+  }
   if(covered){
    const replied=broadcastReplyState(broadcast,id,registered);
    if(replied!==null)row[3]++;
@@ -151,19 +158,21 @@ async function main(){
  const observed=jstTimestamp(new Date());
  if(observed.slice(0,10)!==day)throw Error('取得中に日付が変わりました。');
  const members=parseCohortMembers(membersHtml,from,to);
- const verified=new Set(parseCohortMembers(verifiedHtml,from,to,true).map(({id})=>id));
- const rows=cohortRows({from,to,observed,members,verified,payments,broadcast});
+ const verifiedDetails=parseVerifiedDetails(verifiedHtml,from,to,senders);
+ const verified=new Set(verifiedDetails.map(({id})=>id));
+ const verifiedSendStates=new Map(verifiedDetails.map(({id,sent})=>[id,sent]));
+ const rows=cohortRows({from,to,observed,members,verified,payments,broadcast,verifiedSendStates});
  if(detailsBook){
   const recipients=parseMemberDetails(membersHtml,members,senders).flatMap(member=>{
    const replied=broadcastReplyState(broadcast,member.id,member.day);
    return replied===null?[]:[{...member,replied,verified:verified.has(member.id)}];
   });
   await writeMemberDetails(sheets,detailsBook,recipients,from,broadcast.observed.slice(0,10),observed,true);
+  await writeMemberDetails(sheets,detailsBook,verifiedDetails,from,to,observed);
  }
  await writeSnapshot(sheets,process.env.SPREADSHEET_ID,rows);
  const received=rows.flatMap(row=>JSON.parse(row[3])).reduce((sum,row)=>sum+(row[3]??0),0);
  console.log(`New member flow verified: ${rows.length} cohort days, ${members.length} members, ${received} recipients.`);
- if(detailsBook)await writeMemberDetails(sheets,detailsBook,parseVerifiedDetails(verifiedHtml,from,to,senders),from,to,observed);
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)main().catch(error=>{

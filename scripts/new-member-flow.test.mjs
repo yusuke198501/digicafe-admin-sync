@@ -16,7 +16,7 @@ test('counts distinct recipients by acquisition code, using only history from re
    {id:'20',registered:'2026-12-04',code:'tec123',send:null}],
   verified:new Set(['19']),payments:new Map([['20',500]]),broadcast:broadcastHistory(status,details),
  });
- assert.deepEqual(JSON.parse(rows[0][3]),[['tec123',2,1,1,1,1,2,1,1,0]]);
+ assert.deepEqual(JSON.parse(rows[0][3]),[['tec123',2,1,1,1,1,2,1,1,0,null,null]]);
 });
 
 test('rejects incomplete imports and preserves unknown broadcast coverage',()=>{
@@ -25,7 +25,7 @@ test('rejects incomplete imports and preserves unknown broadcast coverage',()=>{
   members:[{id:'19',registered:'2026-11-30',code:null,send:null}],
   verified:new Set(),payments:new Map(),broadcast:broadcastHistory(status,details),
  });
- assert.deepEqual(JSON.parse(rows[0][3]),[['',1,0,null,null,0,1,0,null,null]]);
+ assert.deepEqual(JSON.parse(rows[0][3]),[['',1,0,null,null,0,1,0,null,null,null,null]]);
 });
 
 test('reply lists require a received broadcast on or after registration',()=>{
@@ -36,6 +36,7 @@ test('reply lists require a received broadcast on or after registration',()=>{
  assert.equal(broadcastReplyState(history,'19','2026-11-30'),null);
  const input={from:'2026-12-03',to:'2026-12-03',observed:'2026-12-16 13:00:00',
   members:[{id:'20',registered:'2026-12-03',code:'tec123',send:null}],payments:null,broadcast:history};
- assert.deepEqual(JSON.parse(cohortRows({...input,verified:new Set(['20'])})[0][3])[0].slice(8),[1,1]);
- assert.deepEqual(JSON.parse(cohortRows({...input,verified:new Set()})[0][3])[0].slice(8),[0,0]);
+ assert.deepEqual(JSON.parse(cohortRows({...input,verified:new Set(['20']),verifiedSendStates:new Map([['20',false]])})[0][3])[0].slice(8),[1,1,0,1]);
+ assert.deepEqual(JSON.parse(cohortRows({...input,verified:new Set(['20']),verifiedSendStates:new Map([['20','']])})[0][3])[0].slice(8),[1,1,0,0]);
+ assert.deepEqual(JSON.parse(cohortRows({...input,verified:new Set()})[0][3])[0].slice(8),[0,0,null,null]);
 });
