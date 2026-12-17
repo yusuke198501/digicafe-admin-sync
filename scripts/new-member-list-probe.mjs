@@ -16,6 +16,11 @@ async function main(){
  const list=cheerio.load(html);
  const table=list('table').filter((_,e)=>list(e).find('tr').first().text().includes('保持Pt'));
  const headers=table.find('tr').first().children('th,td').map((_,c)=>list(c).text().trim()).get();
+ const firstRow=table.find('tr').eq(1).children('td');
+ const hrefShape=href=>String(href??'').replace(/\d+/g,'{id}');
+ console.log(JSON.stringify({detailAnchorShapes:[...new Set(firstRow.find('a[href]').map((_,e)=>hrefShape(list(e).attr('href'))).get())],paymentLabels:[...new Set(table.find('tr').slice(1).map((_,e)=>list(e).children('td').eq(headers.indexOf('課金履歴')).text().trim()).get())],
+  loginShape:firstRow.eq(headers.indexOf('ログイン日時')).text().trim().replace(/\d/g,'#'),
+  lastSendShapes:[...new Set(table.find('tr').slice(1).map((_,e)=>list(e).children('td').eq(headers.indexOf('最終送信')).text().trim().replace(/\d/g,'#')).get())]}));
  const emptySend=members.filter(({send})=>!send).length;
  console.log(JSON.stringify({sendLabels:form.find('[name="is_nomail"],[name="hours"]').toArray().map(e=>[e.attribs.name,e.attribs.value??'',$(e).parent().text().replace(/\s+/g,' ').trim().slice(0,150)])}));
  console.log(JSON.stringify({headers,total:members.length,emptySend,
