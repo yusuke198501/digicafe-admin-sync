@@ -50,34 +50,52 @@ async function readMemberMail(read,ids,operators,observed){
 }
 
 async function readCategories(ops,records,observed){
- const members=new Map(records.map(({id,registered})=>[id,registered]));
- const ids=[...members.keys()];
+ const ids=records.map(({id})=>id);
  if(!ids.length)return new Map();
  const membership=ids.map(id=>"'"+id+"'").join(',');
- const cohort=records.map(({id,registered})=>"SELECT '"+id+"' AS member_uid, CAST('"+registered+"' AS DATETIME) AS registered").join(' UNION ALL ');
+ const registeredWhen="CASE l.param2 "+records.map(({id,registered})=>"WHEN '"+id+"' THEN '"+registered+"'").join(' ')+" END";
  const totals=new Map(ids.map(id=>[id,[0,0,0]]));
- const first=[...members.values()].sort()[0].slice(0,10);
+ const first=records.map(({registered})=>registered).sort()[0].slice(0,10);
  for(let start=first;start<=observed.slice(0,10);start=shiftDay(start,4)){
   const exclusive=shiftDay(start,4)+' 00:00:00';
-  const sql="SELECT '0' AS member_uid,'',0,0,0 UNION ALL "+
-   "SELECT u.member_uid,"+timeKey('u.registered')+",SUM(l.send_source='list'),SUM(l.send_source='message'),COUNT(*)"+
-   " FROM digicafe.log_staff_action l FORCE INDEX (idx_lsa_action_created_at) INNER JOIN ("+cohort+") u ON u.member_uid=l.param2"+
+  const sql="SELECT '0' AS member_uid,0,0,0 UNION ALL "+
+   "SELECT l.param2,SUM(l.send_source='list'),SUM(l.send_source='message'),COUNT(*)"+
+   " FROM digicafe.log_staff_action l FORCE INDEX (idx_lsa_action_created_at)"+
    " WHERE "+staffSources+" AND "+memberWindow('l.created_at',"'"+start+" 00:00:00'",observed)+" AND l.created_at<'"+exclusive+
-   "' AND l.created_at>=u.registered AND l.param2 IN ("+membership+") AND l.param1 REGEXP '^[1-9][0-9]*$' AND CHAR_LENGTH(l.param1)<=15"+
-   " GROUP BY u.member_uid,u.registered";
+   "' AND l.param2 IN ("+membership+") AND l.created_at>=("+registeredWhen+") AND l.param1 REGEXP '^[1-9][0-9]*$' AND CHAR_LENGTH(l.param1)<=15"+
+   " GROUP BY l.param2";
   const rows=await ops(sql,'member_uid');
   if(!rows.some(([id])=>id==='0'))throw Error('category_window_not_confirmed');
-  for(const [id,registered,broadcast,manual,total] of rows){
+  for(const [id,broadcast,manual,total] of rows){
    if(id==='0')continue;
-   if(members.get(id)!==registered){totals.delete(id);continue;}
    const counts=totals.get(id);
-   if(!counts)continue;
+   if(!counts)throw Error('unexpected_category_member');
    counts[0]+=number(broadcast);
    counts[1]+=number(manual);
    counts[2]+=number(total);
   }
  }
  return totals;
+}
+
+async function verifyCategorySamples(mail,ops,rows,observed){
+ const sample=rows.filter(row=>row[5]>0&&row[6]>0&&row[5]+row[6]<=48).slice(0,3);
+ let matched=0;
+ for(const [id,registered,,,,broadcast,manual] of sample){
+  const actions=await ops("SELECT l.param1 AS from_uid,l.send_source,l.created_at FROM digicafe.log_staff_action l WHERE "+staffSources+
+   " AND l.send_source IN ('list','message') AND l.param2='"+id+"' AND "+
+   memberWindow('l.created_at',"'"+registered+"'",observed)+" AND l.param1 REGEXP '^[1-9][0-9]*$' AND CHAR_LENGTH(l.param1)<=15 LIMIT 49",'from_uid');
+  if(actions.length!==broadcast+manual||actions.some(([sender,kind,at])=>!uid(sender)||!['list','message'].includes(kind)||!dateTime(at)))continue;
+  const source=actions.map(([sender,kind,at])=>"SELECT "+sender+" AS sender,'"+kind+"' AS source_key,'"+at+"' AS sent_at").join(' UNION ALL ');
+  const near="SELECT m.MAIL_NO FROM digicafe.mail_data m FORCE INDEX (SOUSHINN_UID_2) WHERE m.SOUSHINN_UID=s.sender AND m.JUSHINN_UID="+id+
+   " AND m.SOUSHINN_DATE>='"+registered+"' AND m.SOUSHINN_DATE<='"+observed+"' AND m.SOUSHINN_DATE BETWEEN DATE_SUB(s.sent_at, INTERVAL 10 SECOND) AND DATE_ADD(s.sent_at, INTERVAL 10 SECOND)"+
+   " ORDER BY ABS(TIMESTAMPDIFF(SECOND,m.SOUSHINN_DATE,s.sent_at)),m.MAIL_NO LIMIT 1";
+  const [[matchedBroadcast,matchedManual,allMatched]]=await mail(
+   "SELECT COUNT(DISTINCT IF(s.source_key='list',m.MAIL_NO,NULL)) AS matched_broadcast,COUNT(DISTINCT IF(s.source_key='message',m.MAIL_NO,NULL)),COUNT(DISTINCT m.MAIL_NO) FROM ("+
+   source+") s LEFT JOIN digicafe.mail_data m ON m.MAIL_NO=("+near+")",'matched_broadcast');
+  if(number(matchedBroadcast)===broadcast&&number(matchedManual)===manual&&number(allMatched)===broadcast+manual)matched++;
+ }
+ console.log(JSON.stringify({memberMailCategorySamples:sample.length,matched}));
 }
 
 async function monthRows(mail,ops,roster,operators,observed){
@@ -100,7 +118,7 @@ async function monthRows(mail,ops,roster,operators,observed){
   }
   let categories=null;
   try{if(operators.length)categories=await readCategories(ops,records,observed);}
-  catch{console.warn('Member mail: delivery categories could not be verified for part of the cohort.');}
+  catch(error){console.warn(JSON.stringify({memberMailCategories:'incomplete',reason:/^[a-z0-9_]+$/.test(error?.message)?error.message:error?.name??'unknown'}));}
   for(const {id,registered,sent,received,last} of records){
    const category=categories?.get(id);
    // Mail deliveries and actions are different sources. Never claim more categorized deliveries than confirmed receipts.
@@ -175,6 +193,10 @@ async function main(){
   }
   stage='member_mail_rows';
   const rows=await monthRows(mail,ops,roster,operators,observed);
+  if(process.env.MEMBER_MAIL_FORCE==='true'){
+   stage='category_samples';
+   await verifyCategorySamples(mail,ops,rows,observed);
+  }
   stage='write_rollup';
   await writeMonth(sheets,book,month,meta,rows);
  }
