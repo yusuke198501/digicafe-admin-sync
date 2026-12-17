@@ -1,9 +1,9 @@
 import {hostname} from 'node:os';
+import {pathToFileURL} from 'node:url';
 import * as cheerio from 'cheerio';
 import {google} from 'googleapis';
 import {collectMailRegistrationHours} from './registration-mail-hour-rollup.mjs';
 const base=new URL('https://log.digicafe.jp/phpMyAdmin/');
-if(hostname().toUpperCase()!=='UF-0049')throw Error('Unexpected runner');
 const entity=value=>(value??'').replace(/&(?:amp|quot|apos|lt|gt|#39);/gi,m=>({'&amp;':'&','&quot;':'"','&apos;':"'",'&lt;':'<','&gt;':'>','&#39;':"'"})[m.toLowerCase()]??m);
 function attrs(source){return Object.fromEntries([...source.matchAll(/([a-z_][a-z0-9_:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)].map(m=>[m[1].toLowerCase(),entity(m[2]??m[3])]));}
 function usePath(value,current=base){
@@ -62,10 +62,12 @@ function need(value,problem){if(!value)throw Error(problem);return value;}
 function rowsIn(html,marker){
  const $=cheerio.load(html);
  const table=$('table').filter((_,t)=>$(t).find('thead th').toArray().some(th=>$(th).text().trim()===marker)).first();
- need(table.length,'select_result_missing_'+marker);
+ const sqlError=table.length?null:html.match(/(?:MySQL said:|SQL error|class=["']error[^"']*["'])[^#]{0,700}#(\d{4})\b/i)?.[1];
+ need(table.length,sqlError?'select_mysql_'+sqlError:'select_result_missing_'+marker);
  return table.find('tbody tr').toArray().map(tr=>$(tr).find('td.data').toArray().map(td=>$(td).text().trim())).filter(row=>row.length);
 }
-async function openReader(server,user,password) {
+export async function openReader(server,user,password) {
+ if(hostname().toUpperCase()!=='UF-0049')throw Error('unexpected_runner');
  need(user&&password,'missing_reader_'+server);
  const visit=connection(),landing=await visit('index.php?server='+server);
  const form=need(loginForm(landing.html),'missing_login_form_'+server);
@@ -208,7 +210,7 @@ async function run(){
  if(!days.length)console.log('No missing fully observed dates.');
  await mailHours?.();
 }
-try{await run();}catch(e){
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)try{await run();}catch(e){
  // Error objects from the HTTP and Sheets clients can contain authorization headers.
  const code=e instanceof Error&&/^[a-z0-9_]+$/.test(e.message)?e.message:'request_failed';
  console.error('Daily reply metrics: '+code);
