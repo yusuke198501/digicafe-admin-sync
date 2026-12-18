@@ -161,7 +161,7 @@ export async function fetchLatestDepositDates(ids,day,username,password){
  target.searchParams.set('page','1');
  for(const key of ['pay][text','method','repeater][text'])target.searchParams.set('payment_filters['+key+']','');
  for(const side of ['from','to'])for(const part of ['year','month','day'])target.searchParams.set('payment_filters[paydate]['+side+']['+part+']','');
- const pending=[...ids],result=new Map(),deadline=Date.now()+170000;
+ const pending=[...ids],result=new Map(),failures=new Map(),deadline=Date.now()+170000;
  await Promise.allSettled(Array.from({length:Math.min(4,ids.length)},async()=>{
   const client=await authenticatedPaymentClient(username,password);
   while(pending.length&&Date.now()<deadline){
@@ -172,9 +172,12 @@ export async function fetchLatestDepositDates(ids,day,username,password){
     const date=parseLatestDepositDate(response.data,id,day);
     if(date)result.set(id,date);
    }catch(error){
+    const reason=/^(Payment member (?:filter|page|row) mismatch|Invalid member payment date|Payment member results out of order)$/.test(error.message)?error.message:'Payment request failed';
+    failures.set(reason,(failures.get(reason)??0)+1);
     if(error.message==='Payment member filter mismatch'||error.response?.status===401)break;
    }
   }
  }));
+ console.log(JSON.stringify({latestDepositCheck:{requested:ids.length,matched:result.size,unqueried:pending.length,failures:Object.fromEntries(failures)}}));
  return result;
 }
