@@ -139,7 +139,9 @@ export function parseLatestDepositDate(html,uid,latest){
  const table=$('th.sf_admin_list_th_point').closest('table');
  if(!table.length&&$('p').toArray().some(element=>compact($(element).text())==='データがありません'))return null;
  const page=table.find('tfoot').text().match(/\(ページ\s*(\d+)\s*\//);
- if(table.length!==1||page?.[1]!=='1')throw Error('Payment member page mismatch');
+ const links=table.find('tfoot a[href]').toArray().map(link=>$(link).attr('href')??'');
+ if(table.length!==1||(page?page[1]!=='1':links.some(link=>/(?:[?&]page=|\/page\/)[2-9]|(?:[?&]page=|\/page\/)\d{2,}/.test(link))))
+  throw Error('Payment member page mismatch');
  const entries=table.find('tbody tr.sf_admin_row').toArray().map(row=>{
   const r=$(row);
   const match=compact(r.find('.sf_admin_list_td_paydate').text()).match(/^(\d{4})年(\d{1,2})月(\d{1,2})日\d{1,2}:\d{2}$/);
@@ -149,7 +151,7 @@ export function parseLatestDepositDate(html,uid,latest){
   if(!Number.isFinite(Date.parse(date))||new Date(date).toISOString().slice(0,10)!==date||date>latest)throw Error('Invalid member payment date');
   return date;
  });
- if(!entries.length||entries.some((date,index)=>index>0&&date>entries[index-1]))throw Error('Payment member results out of order');
+ if(!entries.length||entries.length>20||entries.some((date,index)=>index>0&&date>entries[index-1]))throw Error('Payment member results out of order');
  return entries[0];
 }
 
