@@ -60,6 +60,14 @@ function sameDayLogin(member,day){
  return member.login===day;
 }
 
+export function memberLoginDetails(details,members,verified,day){
+ const byId=new Map(members.map(member=>[member.id,member]));
+ return details.map(detail=>{
+  const member=byId.get(detail.id);
+  return {...detail,login:detail.login||member.login||'',loggedIn:sameDayLogin(member,day),verified:verified.has(detail.id)};
+ });
+}
+
 export function cohortRows({from,to,observed,members,verified,payments,broadcast,verifiedSendStates=null}){
  const byDate=new Map();
  for(let day=from;day<=to;day=addDays(day,1))byDate.set(day,new Map());
@@ -180,11 +188,7 @@ async function main(){
    const replied=broadcastReplyState(broadcast,member.id,member.day);
    return replied===null?[]:[{...member,replied,verified:verified.has(member.id)}];
   });
-  const loginByMember=new Map(members.map(member=>[member.id,{day:member.login,loggedIn:sameDayLogin(member,day)}]));
-  const loginDetails=memberDetails.map(member=>{
-   const login=loginByMember.get(member.id);
-   return {...member,login:member.login||login.day||'',loggedIn:login.loggedIn,verified:verified.has(member.id)};
-  });
+  const loginDetails=memberLoginDetails(memberDetails,members,verified,day);
   await writeMemberDetails(sheets,detailsBook,recipients,from,broadcast.observed.slice(0,10),observed,'broadcast');
   await writeMemberDetails(sheets,detailsBook,verifiedDetails,from,to,observed);
   await writeMemberDetails(sheets,detailsBook,loginDetails,from,to,observed,'login');

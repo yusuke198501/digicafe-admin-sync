@@ -65,11 +65,11 @@ export function memberDetailsGrid(details,from,to,observed,kind='verified'){
   if(!group)throw Error('会員明細の登録日が対象外です。');
   const row=[member.day,observed,member.id,member.code,member.login,member.sent,member.paid];
   if(kind==='broadcast')row.push('',member.replied,member.verified);
-  if(kind==='login')row.push('',member.loggedIn??'',member.verified);
+  if(kind==='login'||kind==='login-live')row.push('',member.loggedIn??'',member.verified);
   group.push(row);
  }
  const columns=kind==='broadcast'?[...headers.slice(0,7),'同報受信人数','同報返信','年齢確認済み']:
-  kind==='login'?[...headers.slice(0,7),'会員数','当日ログイン','年齢確認済み']:headers;
+  kind==='verified'?headers:[...headers.slice(0,7),'会員数','当日ログイン','年齢確認済み'];
  return [columns,...[...groups].flatMap(([day,members])=>{
   const marker=[day,observed,'','','','','',members.length];
   if(kind==='broadcast')marker.push('',true);
@@ -87,7 +87,7 @@ export async function writeMemberDetails(sheets,book,details,from,to,observed,ki
  const lastColumn=kind==='verified'?'H':'J';
  const {data:meta}=await sheets.spreadsheets.get({spreadsheetId:book,fields:'sheets(properties(sheetId,title,gridProperties))'});
  const tab=meta.sheets?.find(sheet=>sheet.properties.title===title)?.properties;
- const sheetId=tab?.sheetId??Number(({verified:'18',broadcast:'21',login:'22'})[kind]+month.replace('-',''));
+ const sheetId=tab?.sheetId??Number(({verified:'18',broadcast:'21',login:'22','login-live':'23'})[kind]+month.replace('-',''));
  const currentLastColumn=kind==='broadcast'&&tab?.gridProperties.columnCount<columns.length?'I':lastColumn;
  const prior=tab?(await sheets.spreadsheets.values.get({spreadsheetId:book,range:`'${title}'!A1:${currentLastColumn}${tab.gridProperties.rowCount}`,valueRenderOption:'UNFORMATTED_VALUE'})).data.values??[]:[];
  if(prior.length&&!columns.every((header,index)=>prior[0]?.[index]===header||(kind==='broadcast'&&index===9&&prior[0]?.[index]===undefined)))
