@@ -37,17 +37,19 @@ function memberAgeBand(ageText,birthdayText,observedDay){
  return Math.max(0,Math.min(5,Math.floor(age/10)-1));
 }
 
-export function parseCohortMembers(html,from,to,verifiedOnly=false,observedDay=to,{includeRegistrationHour=false,onUnknownRegistrationHour,includeLoginStatus=false}={}){
+export function parseCohortMembers(html,from,to,verifiedOnly=false,observedDay=to,{includeRegistrationHour=false,onUnknownRegistrationHour,includeLoginStatus=false,dateBy='registration'}={}){
  const $=cheerio.load(html);
  const form=$('input[name="sum"]').closest('form');
  const blank=name=>{
   const input=form.find(`input[name="${name}"]`);
   return input.length===1&&(input.attr('value')??'')==='';
  };
- if(form.length!==1||form.find('[name="regist_start"]').val()!==from||form.find('[name="regist_end"]').val()!==to||
+ const filter=dateBy==='login'?'login':'regist';
+ const cleared=dateBy==='login'?'regist':'login';
+ if(form.length!==1||form.find('[name='+filter+'_start]').val()!==from||form.find('[name='+filter+'_end]').val()!==to||
    !form.find('[name="sex"][value="0"]:checked').length||!form.find('[name="is_paying"][value="0"]:checked').length||
    form.find(`[name="is_confirmed_identity"][value="${verifiedOnly?'1':'0'}"]:checked`).length!==1||
-   !['login_start','login_end','message_sent_start','message_sent_end'].every(blank))
+   ![cleared+'_start',cleared+'_end','message_sent_start','message_sent_end'].every(blank))
   throw Error('会員一覧の集計条件が一致しません。');
  const count=parseMembers(html);
  if(count===0)return [];
@@ -67,7 +69,7 @@ export function parseCohortMembers(html,from,to,verifiedOnly=false,observedDay=t
   if(!/^\d+$/.test(id)||seen.has(id))throw Error('会員一覧の行を確認できません。');
   seen.add(id);
   const registered=datePart(reg);
-  if(!registered||registered<from||registered>to)throw Error('登録日が対象範囲外です。');
+  if(!registered||(dateBy!=='login'&&(registered<from||registered>to)))throw Error('登録日が対象範囲外です。');
   const code=codeIndex<0?undefined:$(cells[codeIndex]).text().trim();
   const ageBand=ageIndex>=0||birthdayIndex>=0?memberAgeBand(
    ageIndex>=0?$(cells[ageIndex]).text():undefined,birthdayIndex>=0?$(cells[birthdayIndex]).text():undefined,observedDay,
@@ -81,7 +83,9 @@ export function parseCohortMembers(html,from,to,verifiedOnly=false,observedDay=t
    onUnknownRegistrationHour(shape||'date-only');
   }
   const loginDay=datePart(login);
+  if(dateBy==='login'&&(!loginDay||loginDay<from||loginDay>to||loginDay<registered))throw Error('ログイン日が対象範囲外です。');
   members.push({id,registered,login:loginDay,send:datePart(send),...(code===undefined?{}:{code:/^[a-z0-9][a-z0-9_.-]{0,63}$/i.test(code)?code.toLowerCase():null}),...(ageBand===undefined?{}:{ageBand}),
+   ...(dateBy==='login'?{sendKnown:datePart(send)!==null||/^(?:[―—－–-]|なし|未送信)?$/.test(send.normalize('NFKC'))}:{}),
    ...(includeLoginStatus?{loginKnown:loginDay!==null||/^(?:[―—－–-]|なし|未ログイン)?$/.test(login.normalize('NFKC'))}:{}),
    ...(includeRegistrationHour?{registrationHour:hour===undefined?null:Number(hour)}:{})});
  }
@@ -330,7 +334,16 @@ async function save(sheets,spreadsheetId,row){
  if(JSON.stringify(check)!==JSON.stringify(row))throw Error('ユーザー分析の記録後の照合に失敗しました。');
 }
 
+async function collectExisting(sheets){
+ const book=process.env.DC_MEMBER_DETAILS_SPREADSHEET_ID;
+ if(!book)return;
+ const {collectExistingMemberRetention}=await import('./existing-member-retention.mjs');
+ await collectExistingMemberRetention(sheets,book);
+}
 async function main(){
+ const auth=new google.auth.GoogleAuth({credentials:JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON),scopes:['https://www.googleapis.com/auth/spreadsheets']});
+ const sheets=google.sheets({version:'v4',auth});
+ if(process.env.RETENTION_DETAILS_ONLY==='true'){await collectExisting(sheets);return;}
  const start=new Date(),stamp=jstTimestamp(start),day=stamp.slice(0,10);
  const pool=createPartnerReportPool({account:process.env.LOG_ACCOUNT,password:process.env.LOG_PASSWORD,deadline:start.getTime()+85000,log:()=>{}});
  const cohortDays=[addDays(day,-1),addDays(day,-7)];
@@ -392,29 +405,8 @@ async function main(){
  };
  const distribution={recent30:summarize(recent,periods.recent30,{includeAcquisitionFunnel:true}),calendar:summarize(parts,periods.calendar)};
  const row=[day,observedAt,...metrics.flat(),JSON.stringify(distribution)];
- const auth=new google.auth.GoogleAuth({credentials:JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON),scopes:['https://www.googleapis.com/auth/spreadsheets']});
- const sheets=google.sheets({version:'v4',auth});
- if(process.env.RETENTION_DETAILS_ONLY!=='true')await save(sheets,process.env.SPREADSHEET_ID,row);
- const detailBook=process.env.DC_MEMBER_DETAILS_SPREADSHEET_ID;
- if(detailBook){
-  const {parseMemberDetails,writeMemberDetails}=await import('./new-member-details.mjs');
-  const lastExistingDay=addDays(day,-31);
-  const details=parts.flatMap(({members,senders,verified,html})=>{
-   const verifiedIds=verified&&new Set(verified.map(member=>member.id));
-   const ids=new Set(members.map(member=>member.id));
-   if(verifiedIds&&[...verifiedIds].some(id=>!ids.has(id)))throw new ActivityReportError('年齢確認済みの会員と全会員を照合できません。');
-   const logins=new Map(members.map(member=>[member.id,member.login]));
-   return parseMemberDetails(html,members,senders).filter(member=>member.day<=lastExistingDay).map(member=>({
-    ...member,login:member.login||logins.get(member.id)||'',verified:verifiedIds?.has(member.id)??'',
-   }));
-  });
-  for(let from=periods.calendar.from;from<=lastExistingDay;){
-   const nextMonth=addDays(from.slice(0,7)+'-01',31).slice(0,7)+'-01';
-   const to=[addDays(nextMonth,-1),lastExistingDay].sort()[0];
-   await writeMemberDetails(sheets,detailBook,details.filter(member=>member.day>=from&&member.day<=to),from,to,observedAt,'retention');
-   from=addDays(to,1);
-  }
- }
+ await save(sheets,process.env.SPREADSHEET_ID,row);
+ await collectExisting(sheets);
  console.log(JSON.stringify({observedAt,metrics,distribution,readback:'verified'}));
 }
 
