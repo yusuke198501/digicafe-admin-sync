@@ -11,20 +11,38 @@ const addDay=(day,n)=>new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOStr
 
 async function run(){
  const started=new Date(),day=jstTimestamp(started).slice(0,10),from=addDay(day,-30);
+ const previousMonth=addDay(day.slice(0,7)+'-01',-1).slice(0,7)+'-01';
+ const detailFrom=from<previousMonth?from:previousMonth;
  const sheets=google.sheets({version:'v4',auth:new google.auth.GoogleAuth({credentials:JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON),scopes:['https://www.googleapis.com/auth/spreadsheets']})});
  const spreadsheetId=process.env.SPREADSHEET_ID,detailBook=process.env.DC_MEMBER_DETAILS_SPREADSHEET_ID;
  if(!spreadsheetId||!detailBook)throw Error('login_destination_missing');
  const pool=createPartnerReportPool({account:process.env.LOG_ACCOUNT,password:process.env.LOG_PASSWORD,deadline:started.getTime()+165000,log:()=>{}});
  const form=await pool.get('https://log.digicafe.jp/partner/list');
- const [html,verifiedHtml,senders]=await Promise.all([
-  pool.get(cohortListUrl(form,from,day)),pool.get(cohortListUrl(form,from,day,true)),loadMemberSendHistory(from,day,day),
- ]);
+ const ranges=[];
+ for(let start=detailFrom;start<=day;){
+  let end=start;
+  while(end<day&&addDay(end,1).slice(0,7)===start.slice(0,7))end=addDay(end,1);
+  ranges.push({start,end});
+  start=addDay(end,1);
+ }
+ const parts=await Promise.all(ranges.map(async ({start,end})=>{
+  const [html,verifiedHtml,senders]=await Promise.all([
+   pool.get(cohortListUrl(form,start,end)),pool.get(cohortListUrl(form,start,end,true)),loadMemberSendHistory(start,end,day),
+  ]);
+  const members=parseCohortMembers(html,start,end,false,day,{includeLoginStatus:true});
+  const verified=new Set(parseCohortMembers(verifiedHtml,start,end,true,day).map(member=>member.id));
+  const ids=new Set(members.map(member=>member.id));
+  if([...verified].some(id=>!ids.has(id)))throw Error('login_verification_mismatch');
+  return {start,end,members,verified,details:memberLoginDetails(parseMemberDetails(html,members,senders),members,verified,day)};
+ }));
  const observed=jstTimestamp(new Date());
  if(observed.slice(0,10)!==day)throw Error('day_changed');
- const members=parseCohortMembers(html,from,day,false,day,{includeLoginStatus:true});
- const verified=new Set(parseCohortMembers(verifiedHtml,from,day,true).map(member=>member.id));
- const cohorts=cohortRows({from,to:day,observed,members,verified,payments:null,broadcast:null});
- const details=memberLoginDetails(parseMemberDetails(html,members,senders),members,verified,day);
+ const members=parts.flatMap(part=>part.members);
+ if(new Set(members.map(member=>member.id)).size!==members.length)throw Error('login_duplicate_members');
+ const recent=members.filter(member=>member.registered>=from);
+ const verified=new Set(parts.flatMap(part=>[...part.verified]));
+ const recentVerified=new Set(recent.filter(member=>verified.has(member.id)).map(member=>member.id));
+ const cohorts=cohortRows({from,to:day,observed,members:recent,verified:recentVerified,payments:null,broadcast:null});
  const values=[headers,...cohorts.map(([date,at,,raw])=>[date,at,JSON.stringify(JSON.parse(raw).map(row=>[
   row[0],row[1]-row[2],row[12],row[13],row[2],row[14],row[15],
  ]))])];
@@ -37,15 +55,11 @@ async function run(){
  }else{
   await sheets.spreadsheets.batchUpdate({spreadsheetId,requestBody:{requests:[{addSheet:{properties:{title,gridProperties:{rowCount:32,columnCount:3,frozenRowCount:1}}}}]}});
  }
- for(let start=from;start<=day;){
-  let end=start;
-  while(end<day&&addDay(end,1).slice(0,7)===start.slice(0,7))end=addDay(end,1);
-  await writeMemberDetails(sheets,detailBook,details.filter(member=>member.day>=start&&member.day<=end),start,end,observed,'login-live');
-  start=addDay(end,1);
- }
+ for(const {start,end,details} of parts)
+  await writeMemberDetails(sheets,detailBook,details,start,end,observed,'login-live');
  const {data:check}=await sheets.spreadsheets.values.update({spreadsheetId,range,valueInputOption:'RAW',includeValuesInResponse:true,requestBody:{values}});
  if(JSON.stringify(check.updatedData?.values)!==JSON.stringify(values))throw Error('login_snapshot_readback_mismatch');
- console.log(JSON.stringify({memberLogin:{observed,days:cohorts.length,members:members.length}}));
+ console.log(JSON.stringify({memberLogin:{observed,days:cohorts.length,members:recent.length,retentionFrom:previousMonth,retentionTo:day,retentionMembers:members.filter(member=>member.registered>=previousMonth).length}}));
 }
 
 run().catch(error=>{
