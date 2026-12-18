@@ -144,16 +144,17 @@ export function parseSenderHistory(html,from,to,day){
  return senders;
 }
 
-function paymentHistoryUrl(from,to,day){
+export function paymentHistoryUrl(from,to,day,{unfilteredRegistration=false}={}){
  const url=new URL(cohortSalesUrl(day));
  for(const [key,value] of Object.entries({start:from,reg_start:from,reg_end:to}))url.searchParams.set(key,value);
+ if(unfilteredRegistration)for(const key of ['reg_flg','reg_start','reg_end'])url.searchParams.delete(key);
  return url;
 }
 
-export function parsePaymentHistory(html,from,to,day){
+export function parsePaymentHistory(html,from,to,day,{unfilteredRegistration=false}={}){
  const expected=paymentHistoryUrl(from,to,day).searchParams;
  let totals;
- try{totals=parseCohortSalesReport(html,expected,{allowBlank:true});}
+ try{totals=parseCohortSalesReport(html,expected,{allowBlank:true,unfilteredRegistration});}
  catch{throw new ActivityReportError('男性課金明細の集計条件または合計を確認できません。');}
  const [numberOfPayers,totalAmount]=totals;
  const $=cheerio.load(html);

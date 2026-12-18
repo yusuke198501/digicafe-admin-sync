@@ -1,11 +1,13 @@
 import {createPartnerReportPool,safeFetchFailure} from './partner-report-pool.js';
 import {memberQuery,jstTimestamp} from './sync-sheet8.js';
-import {parseCohortMembers} from './user-retention.mjs';
+import {parseCohortMembers,parsePaymentHistory,paymentHistoryUrl} from './user-retention.mjs';
+import {fetchLatestDepositDates} from './payment-points.js';
 import {parseMemberDetails} from './new-member-details.mjs';
 
 const endpoint='https://log.digicafe.jp/partner/list';
 const manifest='retention-activity';
 const header=['会員ID','登録日','広告コード','最終ログイン','直近30日の送信','課金経験','年齢確認済み'];
+const paymentHeaders=['最終課金日','直近30日の課金額'];
 const addDays=(day,n)=>new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
 
 export function activityListUrl(form,from,to,verifiedOnly=false){
@@ -56,9 +58,9 @@ async function saveSnapshot(sheets,book,observed,rows){
  const prior=tabs.has(manifest)?(await get(manifest+'!A1:C2'))[1]:null;
  if(prior?.[0]>=observed)throw Error('最新の既存会員集計がすでに保存されています。');
  const target=prior?.[1]==='retention-activity-a'?'retention-activity-b':'retention-activity-a';
- const values=[[...header,observed],...rows];
+ const values=[[...header,observed,...paymentHeaders],...rows.map(row=>row.length===header.length?[...row,'','','']:row)];
  const requests=[];
- for(const [title,rowCount,columnCount] of [[manifest,2,3],[target,values.length,header.length+1]]){
+ for(const [title,rowCount,columnCount] of [[manifest,2,3],[target,values.length,values[0].length]]){
   const tab=tabs.get(title);
   if(!tab)requests.push({addSheet:{properties:{title,gridProperties:{rowCount,columnCount,frozenRowCount:1}}}});
   else{
@@ -69,7 +71,7 @@ async function saveSnapshot(sheets,book,observed,rows){
  if(requests.length)await sheets.spreadsheets.batchUpdate({spreadsheetId:book,requestBody:{requests}});
  for(let i=0;i<values.length;i+=3000){
   const chunk=values.slice(i,i+3000);
-  await put(target+'!A'+(i+1)+':H'+(i+chunk.length),chunk);
+  await put(target+'!A'+(i+1)+':J'+(i+chunk.length),chunk);
  }
  await put(manifest+'!A1:C2',[['観測日時','明細タブ','会員数'],[observed,target,rows.length]]);
 }
@@ -94,10 +96,32 @@ export async function collectExistingMemberRetention(sheets,book){
   const previous=members.get(record[0]);
   if(!previous||record[3]>previous[3])members.set(record[0],record);
  }
+ const rows=[...members.values()].sort((a,b)=>a[3].localeCompare(b[3])||Number(a[0])-Number(b[0]));
+ const atRiskPaid=rows.filter(row=>row[5]===true&&row[3].slice(0,10)>=addDays(day,-13)&&row[3].slice(0,10)<=addDays(day,-7));
+ const options={unfilteredRegistration:true};
+ const [amounts,lastDates]=await Promise.all([
+  fetch(paymentHistoryUrl(start,day,day,options),{redirect:'error',signal:AbortSignal.timeout(45000)})
+   .then(async response=>{
+    if(!response.ok)throw Error('課金集計を取得できません。');
+    return parsePaymentHistory(await response.text(),start,day,day,options);
+   }).catch(error=>{
+    console.warn('既存会員の30日課金額を取得できません: '+(error.name==='Error'?error.message.split('\n')[0]:safeFetchFailure(error)));
+    return null;
+   }),
+  fetchLatestDepositDates(atRiskPaid.map(row=>row[0]),day,process.env.ADMIN_DIGICAFE_USERNAME,process.env.ADMIN_DIGICAFE_PASSWORD),
+ ]);
+ let amountCount=0,lastDateCount=0;
+ for(const row of atRiskPaid){
+  const id=row[0],stamp=lastDates.get(id);
+  const amount=amounts?(amounts.get(id)??0):null;
+  row[7]='';
+  row[8]=stamp&&stamp>=row[1]?stamp:'';
+  row[9]=amount!==null&&!(amount===0&&row[8]>=start)?amount:'';
+  if(row[8])lastDateCount++;
+  if(typeof row[9]==='number')amountCount++;
+ }
  const observed=jstTimestamp(new Date());
  if(observed.slice(0,10)!==day)throw Error('既存会員照会中に日付が変わりました。');
- const rows=[...members.values()].sort((a,b)=>a[3].localeCompare(b[3])||Number(a[0])-Number(b[0]));
  await saveSnapshot(sheets,book,observed,rows);
- const atRiskPaid=rows.filter(row=>row[5]===true&&row[3].slice(0,10)>=addDays(day,-13)&&row[3].slice(0,10)<=addDays(day,-7));
- console.log(JSON.stringify({existingRetention:{from:start,to:day,observed,members:rows.length,registeredBeforeWindow:rows.filter(row=>row[1]<start).length,earliestRegistration:rows.reduce((earliest,row)=>earliest&&earliest<row[1]?earliest:row[1],null),atRiskPaid:atRiskPaid.length}}));
+ console.log(JSON.stringify({existingRetention:{from:start,to:day,observed,members:rows.length,atRiskPaid:atRiskPaid.length,lastDateCount,amountCount}}));
 }
