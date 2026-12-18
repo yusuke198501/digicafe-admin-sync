@@ -78,6 +78,10 @@ on:
         description: 'Refresh the new-member funnel and its private lists only'
         type: boolean
         default: false
+      member_login_only:
+        description: 'Refresh same-day new-member login counts and lists only'
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: write
@@ -86,6 +90,9 @@ concurrency:
   cancel-in-progress: false
 jobs:
   snapshot:
+    if: ${{ !inputs.member_login_only }}
+    outputs:
+      snapshot_timestamp: ${{ steps.snapshot.outputs.snapshot_timestamp }}
     runs-on: [self-hosted, Windows, X64, UF-0049]
     defaults:
       run:
@@ -235,3 +242,24 @@ jobs:
             $env:Path = (Join-Path $env:ProgramFiles 'GitHub CLI') + ';' + $env:Path
           }
           gh workflow run payment-points-sync.yml --repo $env:GITHUB_REPOSITORY --ref main --field "timestamp=$env:PAYMENT_TIMESTAMP" --field "probe=$env:PAYMENT_PROBE"
+  member-login:
+    needs: snapshot
+    if: ${{ !cancelled() && (inputs.member_login_only || needs.snapshot.outputs.snapshot_timestamp != '') }}
+    runs-on: [self-hosted, Windows, X64, UF-0049]
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm ci --omit=dev
+      - name: Refresh same-day login counts and member lists
+        env:
+          LOG_ACCOUNT: ${{ secrets.LOG_ACCOUNT }}
+          LOG_PASSWORD: ${{ secrets.LOG_PASSWORD }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          DC_MEMBER_DETAILS_SPREADSHEET_ID: '1vMU-I1u4JkgjpZyFH45AYL8QH5KNsEpNlgVvJncuHM8'
+          SPREADSHEET_ID: '1gsDZpoK1WZ4iZN4F8AqCdRw2EJotpixposi8KgIy4gU'
+        run: node scripts/new-member-login.mjs
