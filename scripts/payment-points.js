@@ -84,17 +84,21 @@ export async function fetchPaymentPoints(timestamp,username,password) {
 export async function fetchPaymentSummary(timestamp,username,password) {
   return withPaymentPages(timestamp,username,password,summarizePaymentPages);
 }
+async function authenticatedPaymentClient(username,password,onSubmit=()=>{}){
+  const client=wrapper(axios.create({jar:new CookieJar(),timeout:15000,headers:{'User-Agent':'Mozilla/5.0','Accept-Language':'ja-JP'}}));
+  // Symfony returns HTTP 401 for its normal sign-in form. Accept only this
+  // initial 401, then require the CSRF form and authenticated payment pages.
+  const initial=await client.get(BASE,{validateStatus:s=>s===200||s===401}),$=cheerio.load(initial.data),csrf=$('input[name="signin[_csrf_token]"]').attr('value');
+  if(!csrf)throw new Error('Payment login form missing');
+  onSubmit();
+  await client.post(new URL('login',BASE).href,new URLSearchParams({'signin[username]':username,'signin[password]':password,'signin[remember]':'on','signin[_csrf_token]':csrf}),{maxRedirects:0,validateStatus:s=>[200,301,302,303].includes(s)});
+  return client;
+}
 async function withPaymentPages(timestamp,username,password,read) {
   if(!username||!password)throw new Error('Payment credentials missing');
   let stage='login-form';
   try {
-  const client=wrapper(axios.create({jar:new CookieJar(),timeout:15000,headers:{'User-Agent':'Mozilla/5.0','Accept-Language':'ja-JP'}}));
-  // Symfony returns HTTP 401 for its normal sign-in form. Accept only this
-  // initial 401, then require the CSRF form and authenticated payment pages.
-  const start=Date.now(),initial=await client.get(BASE,{validateStatus:s=>s===200||s===401}),$=cheerio.load(initial.data),csrf=$('input[name="signin[_csrf_token]"]').attr('value');
-  if(!csrf)throw new Error('Payment login form missing');
-  stage='login-submit';
-  await client.post(new URL('login',BASE).href,new URLSearchParams({'signin[username]':username,'signin[password]':password,'signin[remember]':'on','signin[_csrf_token]':csrf}),{maxRedirects:0,validateStatus:s=>[200,301,302,303].includes(s)});
+  const start=Date.now(),client=await authenticatedPaymentClient(username,password,()=>{stage='login-submit';});
   stage='pagination';
   return await read(async page=>{stage=`page-${page}`;if(Date.now()-start>75000)throw new Error('Payment collection timeout');return (await client.get(paymentUrl(timestamp.slice(0,10),page))).data;},timestamp.slice(0,10),timestamp);
   } catch(e) {
@@ -125,4 +129,57 @@ export async function fetchDepositLedger(timestamp,username,password){
   if(entries.size!==expected)throw Error('Payment count mismatch');
   return [...entries.values()];
  });
+}
+
+export function parseLatestDepositDate(html,uid,latest){
+ const $=cheerio.load(html);
+ const filter=$('input[name="payment_filters[uid]"]');
+ if(filter.length!==1||filter.val()!==uid||!$('a[href$="/logout"]').length)
+  throw Error('Payment member filter mismatch');
+ const table=$('th.sf_admin_list_th_point').closest('table');
+ if(!table.length&&$('p').toArray().some(element=>compact($(element).text())==='データがありません'))return null;
+ const page=table.find('tfoot').text().match(/\(ページ\s*(\d+)\s*\//);
+ const links=table.find('tfoot a[href]').toArray().map(link=>$(link).attr('href')??'');
+ if(table.length!==1||(page?page[1]!=='1':links.some(link=>/(?:[?&]page=|\/page\/)[2-9]|(?:[?&]page=|\/page\/)\d{2,}/.test(link))))
+  throw Error('Payment member page mismatch');
+ const entries=table.find('tbody tr.sf_admin_row').toArray().map(row=>{
+  const r=$(row);
+  const match=compact(r.find('.sf_admin_list_td_paydate').text()).match(/^(\d{4})年(\d{1,2})月(\d{1,2})日\d{1,2}:\d{2}$/);
+  if(!match||r.find('.sf_admin_list_td_uid').text().trim()!==uid)throw Error('Payment member row mismatch');
+  const [,year,month,day]=match;
+  const date=year+'-'+month.padStart(2,'0')+'-'+day.padStart(2,'0');
+  if(!Number.isFinite(Date.parse(date))||new Date(date).toISOString().slice(0,10)!==date||date>latest)throw Error('Invalid member payment date');
+  return date;
+ });
+ if(!entries.length||entries.length>20||entries.some((date,index)=>index>0&&date>entries[index-1]))throw Error('Payment member results out of order');
+ return entries[0];
+}
+
+export async function fetchLatestDepositDates(ids,day,username,password){
+ if(!ids.length||!username||!password)return new Map();
+ const target=new URL('payment',BASE);
+ target.searchParams.set('sort','paydate');
+ target.searchParams.set('sort_type','desc');
+ target.searchParams.set('page','1');
+ for(const key of ['pay][text','method','repeater][text'])target.searchParams.set('payment_filters['+key+']','');
+ for(const side of ['from','to'])for(const part of ['year','month','day'])target.searchParams.set('payment_filters[paydate]['+side+']['+part+']','');
+ const pending=[...ids],result=new Map(),failures=new Map(),deadline=Date.now()+170000;
+ await Promise.allSettled(Array.from({length:Math.min(4,ids.length)},async()=>{
+  const client=await authenticatedPaymentClient(username,password);
+  while(pending.length&&Date.now()<deadline){
+   const id=pending.shift(),url=new URL(target);
+   url.searchParams.set('payment_filters[uid]',id);
+   try{
+    const response=await client.get(url.href,{timeout:Math.min(12000,Math.max(deadline-Date.now(),1))});
+    const date=parseLatestDepositDate(response.data,id,day);
+    if(date)result.set(id,date);
+   }catch(error){
+    const reason=/^(Payment member (?:filter|page|row) mismatch|Invalid member payment date|Payment member results out of order)$/.test(error.message)?error.message:'Payment request failed';
+    failures.set(reason,(failures.get(reason)??0)+1);
+    if(error.message==='Payment member filter mismatch'||error.response?.status===401)break;
+   }
+  }
+ }));
+ console.log(JSON.stringify({latestDepositCheck:{requested:ids.length,matched:result.size,unqueried:pending.length,failures:Object.fromEntries(failures)}}));
+ return result;
 }

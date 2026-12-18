@@ -16,10 +16,13 @@ test('snapshot output uses a real newline for the exact payment timestamp', () =
   vm.runInNewContext(code, { process: { env: { GITHUB_OUTPUT: 'output' } }, timestamp: '2026-11-13 09:30:16', appendFileSync: (_, value) => { recorded = value; } });
   assert.equal(recorded, 'snapshot_timestamp=2026-11-13 09:30:16\n');
 });
-test('the cloud job does not receive admin credentials and dispatch stays outside its concurrency', () => {
+test('payment credentials are scoped to UF-0049 and payment dispatch keeps its own concurrency', () => {
   const cloud = readFileSync(new URL('../.github/workflows/sheet8-snapshot.yml', import.meta.url), 'utf8');
   const remote = readFileSync(new URL('../.github/workflows/payment-points-sync.yml', import.meta.url), 'utf8');
-  assert.ok(!cloud.includes('ADMIN_DIGICAFE_'));
+  const jobs=cloud.split(/^  [a-z][a-z-]*:\s*$/m).slice(1);
+  const paymentJobs=jobs.filter(job=>job.includes('ADMIN_DIGICAFE_'));
+  assert.ok(paymentJobs.length>0);
+  for(const job of paymentJobs)assert.match(job,/^    runs-on: \[self-hosted, Windows, X64, UF-0049\]$/m);
   assert.match(cloud, /PAYMENT_POINTS_EXTERNAL: 'true'/);
   assert.match(cloud, /steps\.snapshot\.outputs\.snapshot_timestamp/);
   assert.match(cloud, /vars\.PAYMENT_RUNNER_ENABLED/);
