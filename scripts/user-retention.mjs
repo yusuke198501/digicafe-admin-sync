@@ -366,13 +366,13 @@ async function main(){
   Promise.all(cohortDays.map(date=>pool.get(registrationUrl(date)).then(html=>parseRegistrations(html,date)))),
   Promise.all(ranges.map(async range=>{
    const {from,to}=range;
-   const [members,senders,payments,verified]=await Promise.all([
-    pool.get(cohortListUrl(form,from,to)).then(html=>parseCohortMembers(html,from,to,false,day)),
+   const [html,senders,payments,verified]=await Promise.all([
+    pool.get(cohortListUrl(form,from,to)),
     loadHistory(senderHistoryUrl(from,to,day),parseSenderHistory,'送信履歴 '+from+'〜'+to,range),
     loadHistory(paymentHistoryUrl(from,to,day),parsePaymentHistory,'課金履歴 '+from+'〜'+to,range),
     loadAgeVerified(from,to),
    ]);
-   return {members,senders,payments,verified};
+   return {members:parseCohortMembers(html,from,to,false,day),senders,payments,verified,html};
   })),
  ]);
  const observedAt=jstTimestamp(new Date());
@@ -393,7 +393,28 @@ async function main(){
  const distribution={recent30:summarize(recent,periods.recent30,{includeAcquisitionFunnel:true}),calendar:summarize(parts,periods.calendar)};
  const row=[day,observedAt,...metrics.flat(),JSON.stringify(distribution)];
  const auth=new google.auth.GoogleAuth({credentials:JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON),scopes:['https://www.googleapis.com/auth/spreadsheets']});
- await save(google.sheets({version:'v4',auth}),process.env.SPREADSHEET_ID,row);
+ const sheets=google.sheets({version:'v4',auth});
+ if(process.env.RETENTION_DETAILS_ONLY!=='true')await save(sheets,process.env.SPREADSHEET_ID,row);
+ const detailBook=process.env.DC_MEMBER_DETAILS_SPREADSHEET_ID;
+ if(detailBook){
+  const {parseMemberDetails,writeMemberDetails}=await import('./new-member-details.mjs');
+  const lastExistingDay=addDays(day,-31);
+  const details=parts.flatMap(({members,senders,verified,html})=>{
+   const verifiedIds=verified&&new Set(verified.map(member=>member.id));
+   const ids=new Set(members.map(member=>member.id));
+   if(verifiedIds&&[...verifiedIds].some(id=>!ids.has(id)))throw new ActivityReportError('年齢確認済みの会員と全会員を照合できません。');
+   const logins=new Map(members.map(member=>[member.id,member.login]));
+   return parseMemberDetails(html,members,senders).filter(member=>member.day<=lastExistingDay).map(member=>({
+    ...member,login:member.login||logins.get(member.id)||'',verified:verifiedIds?.has(member.id)??'',
+   }));
+  });
+  for(let from=periods.calendar.from;from<=lastExistingDay;){
+   const nextMonth=addDays(from.slice(0,7)+'-01',31).slice(0,7)+'-01';
+   const to=[addDays(nextMonth,-1),lastExistingDay].sort()[0];
+   await writeMemberDetails(sheets,detailBook,details.filter(member=>member.day>=from&&member.day<=to),from,to,observedAt,'retention');
+   from=addDays(to,1);
+  }
+ }
  console.log(JSON.stringify({observedAt,metrics,distribution,readback:'verified'}));
 }
 
