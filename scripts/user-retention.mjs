@@ -82,10 +82,10 @@ export function parseCohortMembers(html,from,to,verifiedOnly=false,observedDay=t
    const shape=suffix.replace(/\d/g,'#').replace(/[^\s:#()T年月日時分秒]/g,'?').slice(0,36);
    onUnknownRegistrationHour(shape||'date-only');
   }
-  const loginDay=datePart(login);
+  const loginDay=datePart(login),sendDay=datePart(send);
   if(dateBy==='login'&&(!loginDay||loginDay<from||loginDay>to||loginDay<registered))throw Error('ログイン日が対象範囲外です。');
-  members.push({id,registered,login:loginDay,send:datePart(send),...(code===undefined?{}:{code:/^[a-z0-9][a-z0-9_.-]{0,63}$/i.test(code)?code.toLowerCase():null}),...(ageBand===undefined?{}:{ageBand}),
-   ...(dateBy==='login'?{sendKnown:datePart(send)!==null||/^(?:[―—－–-]|なし|未送信)?$/.test(send.normalize('NFKC'))}:{}),
+  members.push({id,registered,login:loginDay,send:sendDay,...(code===undefined?{}:{code:/^[a-z0-9][a-z0-9_.-]{0,63}$/i.test(code)?code.toLowerCase():null}),...(ageBand===undefined?{}:{ageBand}),
+   ...(dateBy==='login'?{sendKnown:sendDay!==null||/^(?:[―—－–-]|なし|未送信)?$/.test(send.normalize('NFKC'))}:{}),
    ...(includeLoginStatus?{loginKnown:loginDay!==null||/^(?:[―—－–-]|なし|未ログイン)?$/.test(login.normalize('NFKC'))}:{}),
    ...(includeRegistrationHour?{registrationHour:hour===undefined?null:Number(hour)}:{})});
  }
@@ -385,7 +385,7 @@ async function main(){
     loadHistory(paymentHistoryUrl(from,to,day),parsePaymentHistory,'課金履歴 '+from+'〜'+to,range),
     loadAgeVerified(from,to),
    ]);
-   return {members:parseCohortMembers(html,from,to,false,day),senders,payments,verified,html};
+   return {members:parseCohortMembers(html,from,to,false,day),senders,payments,verified};
   })),
  ]);
  const observedAt=jstTimestamp(new Date());

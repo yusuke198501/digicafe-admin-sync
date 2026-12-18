@@ -56,17 +56,20 @@ async function saveSnapshot(sheets,book,observed,rows){
  const prior=tabs.has(manifest)?(await get(manifest+'!A1:C2'))[1]:null;
  if(prior?.[0]>=observed)throw Error('最新の既存会員集計がすでに保存されています。');
  const target=prior?.[1]==='retention-activity-a'?'retention-activity-b':'retention-activity-a';
- const values=[header,...rows];
+ const values=[[...header,observed],...rows];
  const requests=[];
- for(const [title,rowCount,columnCount] of [[manifest,2,3],[target,values.length,header.length]]){
+ for(const [title,rowCount,columnCount] of [[manifest,2,3],[target,values.length,header.length+1]]){
   const tab=tabs.get(title);
   if(!tab)requests.push({addSheet:{properties:{title,gridProperties:{rowCount,columnCount,frozenRowCount:1}}}});
-  else if(tab.gridProperties.rowCount<rowCount)requests.push({appendDimension:{sheetId:tab.sheetId,dimension:'ROWS',length:rowCount-tab.gridProperties.rowCount}});
+  else{
+   if(tab.gridProperties.rowCount<rowCount)requests.push({appendDimension:{sheetId:tab.sheetId,dimension:'ROWS',length:rowCount-tab.gridProperties.rowCount}});
+   if(tab.gridProperties.columnCount<columnCount)requests.push({appendDimension:{sheetId:tab.sheetId,dimension:'COLUMNS',length:columnCount-tab.gridProperties.columnCount}});
+  }
  }
  if(requests.length)await sheets.spreadsheets.batchUpdate({spreadsheetId:book,requestBody:{requests}});
  for(let i=0;i<values.length;i+=3000){
   const chunk=values.slice(i,i+3000);
-  await put(target+'!A'+(i+1)+':G'+(i+chunk.length),chunk);
+  await put(target+'!A'+(i+1)+':H'+(i+chunk.length),chunk);
  }
  await put(manifest+'!A1:C2',[['観測日時','明細タブ','会員数'],[observed,target,rows.length]]);
 }
