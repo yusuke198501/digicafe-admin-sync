@@ -10,7 +10,7 @@ import {fetchDepositLedger} from './payment-points.js';
 import {leaveUrl,parseMaleDepartureRows} from './voluntary-leaves.js';
 
 const title='_登録時期別入金';
-const headers=['取得日時','新規入金額','既存入金額','スポンサー決済額','当月登録入金額','前月登録入金額'];
+const headers=['取得日時','新規入金額','既存入金額','スポンサー決済額','当月登録入金額','前月登録入金額','当月登録入金者数','前月登録入金者数','既存入金者数'];
 const shift=(day,n)=>new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
 const valid=day=>/^\d{4}-\d\d-\d\d$/.test(day)&&Number.isFinite(Date.parse(day))&&shift(day,0)===day;
 const jstNow=()=>new Date(Date.now()+9*3600000).toISOString().slice(0,19).replace('T',' ');
@@ -46,13 +46,13 @@ async function depositAmounts(fetch,day){
    throw error;
   }
  };
- const [{amount:currentMonth},{amount:previousMonth}]=await Promise.all(scopes.slice(0,2).map(readScope));
- const [{amount:existing},report]=await Promise.all(scopes.slice(2).map((scope,i)=>readScope(scope,i+2)));
+ const [{amount:currentMonth,payers:currentPayers},{amount:previousMonth,payers:previousPayers}]=await Promise.all(scopes.slice(0,2).map(readScope));
+ const [{amount:existing,payers:existingPayers},report]=await Promise.all(scopes.slice(2).map((scope,i)=>readScope(scope,i+2)));
  const total=report.amount;
  const recent=currentMonth+previousMonth;
- if(recent+existing!==total)
-  throw Error('当月・前月・既存の合計が入金集計と一致しません。');
- return {amounts:{recent,existing,total,currentMonth,previousMonth},report};
+ if(recent+existing!==total||currentPayers+previousPayers+existingPayers!==report.payers)
+  throw Error('当月・前月・既存の人数または金額が入金集計と一致しません。');
+ return {amounts:{recent,existing,total,currentMonth,previousMonth,payerCounts:{currentMonth:currentPayers,previousMonth:previousPayers,existing:existingPayers}},report};
 }
 
 function listedPayers({html,payers,amount}){
@@ -76,18 +76,21 @@ export function includeDepartedDeposits(amounts,day,payments,departures){
  const {currentStart,first}=registrationSplit(day);
  const byId=new Map(departures.map(record=>[record.id,record]));
  const additions={currentMonth:0,previousMonth:0,existing:0};
+ const departedPayers={currentMonth:new Set(),previousMonth:new Set(),existing:new Set()};
  for(const payment of payments){
   const record=byId.get(payment.uid);
   if(!record||!valid(record.registrationDate)||record.registrationDate>day||record.leftAt.slice(0,16)<payment.stamp.slice(0,16))
    throw Error('退会者の入金日と登録日を確認できません。');
   const group=record.registrationDate>=currentStart?'currentMonth':record.registrationDate>=first?'previousMonth':'existing';
   additions[group]+=payment.amount;
+  if(payment.amount>0)departedPayers[group].add(payment.uid);
  }
  const currentMonth=amounts.currentMonth+additions.currentMonth;
  const previousMonth=amounts.previousMonth+additions.previousMonth;
  const existing=amounts.existing+additions.existing;
  const recent=currentMonth+previousMonth;
- return {...amounts,existing,recent,total:existing+recent,currentMonth,previousMonth};
+ const payerCounts=amounts.payerCounts&&Object.fromEntries(Object.entries(departedPayers).map(([key,ids])=>[key,amounts.payerCounts[key]+ids.size]));
+ return {...amounts,existing,recent,total:existing+recent,currentMonth,previousMonth,...(payerCounts&&{payerCounts})};
 }
 
 export async function reconcileDeposits({amounts,report},ledger,day,today,fetchDepartures){
@@ -126,18 +129,18 @@ async function saveRows(records){
    {appendDimension:{sheetId:tab.sheetId,dimension:'COLUMNS',length:headers.length-tab.gridProperties.columnCount}},
   ]}});
  }
- const rows=(await sheets.values.get({spreadsheetId,range:prefix+'A1:F',valueRenderOption:'UNFORMATTED_VALUE'})).data.values??[];
+ const rows=(await sheets.values.get({spreadsheetId,range:prefix+'A1:I',valueRenderOption:'UNFORMATTED_VALUE'})).data.values??[];
  if(rows.length&&headers.some((header,i)=>header!==rows[0]?.[i]&&
   (i<3||rows.some(row=>row[i]!==undefined&&row[i]!==''))))throw Error('登録時期別入金の保存先が一致しません。');
- if(headers.some((header,i)=>header!==rows[0]?.[i]))await sheets.values.update({spreadsheetId,range:prefix+'A1:F1',valueInputOption:'RAW',requestBody:{values:[headers]}});
+ if(headers.some((header,i)=>header!==rows[0]?.[i]))await sheets.values.update({spreadsheetId,range:prefix+'A1:I1',valueInputOption:'RAW',requestBody:{values:[headers]}});
  const positions=new Map(rows.slice(1).map(([stamp],i)=>[stamp,i+2]));
- for(const {stamp,recent,existing,sponsor,currentMonth,previousMonth} of records){
-  const values=[[stamp,recent,existing,sponsor,currentMonth,previousMonth]];
+ for(const {stamp,recent,existing,sponsor,currentMonth,previousMonth,payerCounts} of records){
+  const values=[[stamp,recent,existing,sponsor,currentMonth,previousMonth,payerCounts.currentMonth,payerCounts.previousMonth,payerCounts.existing]];
   const requestBody={values};
   const index=positions.get(stamp);
   const response=index
-   ?await sheets.values.update({spreadsheetId,range:prefix+'A'+index+':F'+index,valueInputOption:'RAW',includeValuesInResponse:true,responseValueRenderOption:'UNFORMATTED_VALUE',requestBody})
-   :await sheets.values.append({spreadsheetId,range:prefix+'A1:F',valueInputOption:'RAW',insertDataOption:'INSERT_ROWS',includeValuesInResponse:true,responseValueRenderOption:'UNFORMATTED_VALUE',requestBody});
+   ?await sheets.values.update({spreadsheetId,range:prefix+'A'+index+':I'+index,valueInputOption:'RAW',includeValuesInResponse:true,responseValueRenderOption:'UNFORMATTED_VALUE',requestBody})
+   :await sheets.values.append({spreadsheetId,range:prefix+'A1:I',valueInputOption:'RAW',insertDataOption:'INSERT_ROWS',includeValuesInResponse:true,responseValueRenderOption:'UNFORMATTED_VALUE',requestBody});
   const saved=(response.data.updates??response.data).updatedData?.values;
   if(JSON.stringify(saved)!==JSON.stringify(values))throw Error('登録時期別入金の書き込み後の照合に失敗しました。');
  }

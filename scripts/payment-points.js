@@ -131,31 +131,51 @@ export async function fetchDepositLedger(timestamp,username,password){
  });
 }
 
-export function parseLatestDepositDate(html,uid,latest){
+function parseMemberDepositEntries(html,uid,latest){
  const $=cheerio.load(html);
  const filter=$('input[name="payment_filters[uid]"]');
  if(filter.length!==1||filter.val()!==uid||!$('a[href$="/logout"]').length)
   throw Error('Payment member filter mismatch');
  const table=$('th.sf_admin_list_th_point').closest('table');
- if(!table.length&&$('p').toArray().some(element=>compact($(element).text())==='データがありません'))return null;
+ if(!table.length&&$('p').toArray().some(element=>compact($(element).text())==='データがありません'))return [];
  const page=table.find('tfoot').text().match(/\(ページ\s*(\d+)\s*\//);
  const links=table.find('tfoot a[href]').toArray().map(link=>$(link).attr('href')??'');
  if(table.length!==1||(page?page[1]!=='1':links.some(link=>/(?:[?&]page=|\/page\/)[2-9]|(?:[?&]page=|\/page\/)\d{2,}/.test(link))))
   throw Error('Payment member page mismatch');
  const entries=table.find('tbody tr.sf_admin_row').toArray().map(row=>{
   const r=$(row);
-  const match=compact(r.find('.sf_admin_list_td_paydate').text()).match(/^(\d{4})年(\d{1,2})月(\d{1,2})日\d{1,2}:\d{2}$/);
+  const match=compact(r.find('.sf_admin_list_td_paydate').text()).match(/^(\d{4})年(\d{1,2})月(\d{1,2})日(\d{1,2}):(\d{2})$/);
   if(!match||r.find('.sf_admin_list_td_uid').text().trim()!==uid)throw Error('Payment member row mismatch');
-  const [,year,month,day]=match;
+  const [,year,month,day,hour,minute]=match;
   const date=year+'-'+month.padStart(2,'0')+'-'+day.padStart(2,'0');
   if(!Number.isFinite(Date.parse(date))||new Date(date).toISOString().slice(0,10)!==date||date>latest)throw Error('Invalid member payment date');
-  return date;
+  const amountText=compact(r.find('.sf_admin_list_td_pay').text()).normalize('NFKC').replace(/[,¥円]/g,'');
+  const amount=/^\d+$/.test(amountText)&&Number.isSafeInteger(Number(amountText))?Number(amountText):null;
+  return {date,stamp:date+' '+hour.padStart(2,'0')+':'+minute,amount};
  });
- if(!entries.length||entries.length>20||entries.some((date,index)=>index>0&&date>entries[index-1]))throw Error('Payment member results out of order');
- return entries[0];
+ if(!entries.length||entries.length>20||entries.some((entry,index)=>index>0&&entry.stamp>entries[index-1].stamp))throw Error('Payment member results out of order');
+ return entries;
+}
+
+export function parseLatestDepositDate(html,uid,latest){
+ return parseMemberDepositEntries(html,uid,latest)[0]?.date??null;
 }
 
 export async function fetchLatestDepositDates(ids,day,username,password){
+ return fetchMemberPayments(ids,day,username,password,parseLatestDepositDate);
+}
+
+export async function fetchDepositFrequency(targets,observed,username,password){
+ return fetchMemberPayments([...targets.keys()],observed.slice(0,10),username,password,(html,id,day)=>{
+  const {registered,total}=targets.get(id);
+  const entries=parseMemberDepositEntries(html,id,day).filter(entry=>entry.date>=registered&&entry.stamp<=observed.slice(0,16));
+  const paid=entries.filter(entry=>entry.amount>0);
+  if(paid.length>=3)return 3;
+  return paid.length&&paid.reduce((sum,entry)=>sum+entry.amount,0)===total&&!entries.some(entry=>entry.amount===null)?paid.length:null;
+ });
+}
+
+async function fetchMemberPayments(ids,day,username,password,parse){
  if(!ids.length||!username||!password)return new Map();
  const target=new URL('payment',BASE);
  target.searchParams.set('sort','paydate');
@@ -171,8 +191,8 @@ export async function fetchLatestDepositDates(ids,day,username,password){
    url.searchParams.set('payment_filters[uid]',id);
    try{
     const response=await client.get(url.href,{timeout:Math.min(12000,Math.max(deadline-Date.now(),1))});
-    const date=parseLatestDepositDate(response.data,id,day);
-    if(date)result.set(id,date);
+    const value=parse(response.data,id,day);
+    if(value!==null)result.set(id,value);
    }catch(error){
     const reason=/^(Payment member (?:filter|page|row) mismatch|Invalid member payment date|Payment member results out of order)$/.test(error.message)?error.message:'Payment request failed';
     failures.set(reason,(failures.get(reason)??0)+1);
@@ -180,6 +200,6 @@ export async function fetchLatestDepositDates(ids,day,username,password){
    }
   }
  }));
- console.log(JSON.stringify({latestDepositCheck:{requested:ids.length,matched:result.size,unqueried:pending.length,failures:Object.fromEntries(failures)}}));
+ console.log(JSON.stringify({memberDepositCheck:{requested:ids.length,matched:result.size,unqueried:pending.length,failures:Object.fromEntries(failures)}}));
  return result;
 }
