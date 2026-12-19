@@ -46,13 +46,16 @@ async function depositAmounts(fetch,day){
    throw error;
   }
  };
- const [{amount:currentMonth,payers:currentPayers},{amount:previousMonth,payers:previousPayers}]=await Promise.all(scopes.slice(0,2).map(readScope));
- const [{amount:existing,payers:existingPayers},report]=await Promise.all(scopes.slice(2).map((scope,i)=>readScope(scope,i+2)));
+ const [currentReport,previousReport]=await Promise.all(scopes.slice(0,2).map(readScope));
+ const {amount:currentMonth,payers:currentPayers}=currentReport;
+ const {amount:previousMonth,payers:previousPayers}=previousReport;
+ const [existingReport,report]=await Promise.all(scopes.slice(2).map((scope,i)=>readScope(scope,i+2)));
+ const {amount:existing,payers:existingPayers}=existingReport;
  const total=report.amount;
  const recent=currentMonth+previousMonth;
  if(recent+existing!==total||currentPayers+previousPayers+existingPayers!==report.payers)
   throw Error('当月・前月・既存の人数または金額が入金集計と一致しません。');
- return {amounts:{recent,existing,total,currentMonth,previousMonth,payerCounts:{currentMonth:currentPayers,previousMonth:previousPayers,existing:existingPayers}},report};
+ return {amounts:{recent,existing,total,currentMonth,previousMonth,payerCounts:{currentMonth:currentPayers,previousMonth:previousPayers,existing:existingPayers}},report,reports:[currentReport,previousReport,existingReport]};
 }
 
 function listedPayers({html,payers,amount}){
@@ -146,6 +149,62 @@ async function saveRows(records){
  }
 }
 
+async function recoverPayerCounts(day,today,deposit,ledger,fetchDepartures){
+ const partition=new Map();
+ deposit.reports.forEach((report,group)=>{
+  for(const id of listedPayers(report)){
+   if(partition.has(id))throw Error('登録時期別に入金者が重複しています。');
+   partition.set(id,group);
+  }
+ });
+ const missing=new Set(ledger.filter(entry=>entry.departed&&!partition.has(entry.uid)).map(entry=>entry.uid));
+ const {first,currentStart}=registrationSplit(day);
+ for(let date=day;date<=today&&missing.size;date=shift(date,1)){
+  for(const row of await fetchDepartures(date)){
+   if(!missing.delete(row.id))continue;
+   if(!valid(row.registrationDate)||row.registrationDate>day)throw Error('退会者の登録日を確認できません。');
+   partition.set(row.id,row.registrationDate>=currentStart?0:row.registrationDate>=first?1:2);
+  }
+ }
+ if(missing.size)throw Error('退会者の登録日を確認できません。');
+ const scoped=ledger.filter(entry=>partition.has(entry.uid)&&entry.amount>0).map(entry=>({...entry,group:partition.get(entry.uid)}));
+ const cumulative=(minute,inclusive)=>{
+  const amounts=[0,0,0],payers=[new Set(),new Set(),new Set()];
+  for(const entry of scoped){
+   const stamp=entry.stamp.slice(0,16);
+   if(stamp>minute||(!inclusive&&stamp===minute))continue;
+   amounts[entry.group]+=entry.amount;
+   payers[entry.group].add(entry.uid);
+  }
+  return {amounts,counts:payers.map(ids=>ids.size)};
+ };
+ const auth=new google.auth.GoogleAuth({credentials:JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON),scopes:['https://www.googleapis.com/auth/spreadsheets']});
+ const sheets=google.sheets({version:'v4',auth}).spreadsheets;
+ const spreadsheetId=process.env.SPREADSHEET_ID,prefix="'"+title+"'!";
+ const {data}=await sheets.values.get({spreadsheetId,range:prefix+'A1:I',valueRenderOption:'UNFORMATTED_VALUE'});
+ const values=data.values??[];
+ if(!headers.every((header,i)=>values[0]?.[i]===header))throw Error('登録時期別入金の列を照合できません。');
+ const final=values.find(row=>row[0]===day+' 23:59:59');
+ const end=cumulative(day+' 23:59',true);
+ if(!final||!end.amounts.every((amount,i)=>amount===final[[4,5,2][i]]&&end.counts[i]===final[i+6]))
+  throw Error('終了時点の区分別入金人数と金額が明細と一致しません。');
+ const updates=[],comparison=[];
+ values.forEach((row,i)=>{
+  if(!row[0]?.startsWith(day+' ')||row[6]!==undefined)return;
+  const minute=row[0].slice(0,16);
+  const matched=[cumulative(minute,true),cumulative(minute,false)].find(sample=>sample.amounts.every((amount,index)=>amount===row[[4,5,2][index]]));
+  if(!matched)return;
+  updates.push({range:prefix+'G'+(i+1)+':I'+(i+1),values:[matched.counts]});
+  comparison.push({minute:minute.slice(11),payers:matched.counts});
+ });
+ if(updates.length){
+  const {data:written}=await sheets.values.batchUpdate({spreadsheetId,requestBody:{valueInputOption:'RAW',includeValuesInResponse:true,responseValueRenderOption:'UNFORMATTED_VALUE',data:updates}});
+  if(updates.some((update,i)=>JSON.stringify(update.values)!==JSON.stringify(written.responses?.[i]?.updatedData?.values)))
+   throw Error('入金人数の保存後の照合に失敗しました。');
+ }
+ console.log(JSON.stringify({recoveredPayerCounts:{day,updated:updates.length,comparison}}));
+}
+
 async function main(){
  const mode=process.env.DEPOSIT_COHORT_SNAPSHOT;
  const snapshot=process.env.DEPOSIT_SNAPSHOT_TIMESTAMP;
@@ -166,6 +225,11 @@ async function main(){
   if(!departureDays.has(date))departureDays.set(date,fetchReport(leaveUrl(date)).then(html=>parseMaleDepartureRows(html,date)));
   return departureDays.get(date);
  };
+ if(mode==='2026-12-18'){
+  const [deposit,ledger]=await Promise.all([depositAmounts(fetchReport,mode),fetchDepositLedger(mode+' 23:59:59',process.env.ADMIN_DIGICAFE_USERNAME,process.env.ADMIN_DIGICAFE_PASSWORD)]);
+  await recoverPayerCounts(mode,today,deposit,ledger,fetchDepartures);
+  return;
+ }
  const pool=createPartnerReportPool({account:process.env.LOG_ACCOUNT,password:process.env.LOG_PASSWORD,size:2,deadline:Date.now()+(historical?235000:95000)});
  const rows=[],missing=[];
  for(const date of dates){
