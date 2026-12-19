@@ -204,6 +204,10 @@ async function main(){
   await writeMemberDetails(sheets,detailsBook,recipients,from,broadcast.observed.slice(0,10),observed,'broadcast');
   await writeMemberDetails(sheets,detailsBook,verifiedDetails,from,to,observed);
   await writeMemberDetails(sheets,detailsBook,loginDetails,from,to,observed,'login');
+  const payingMembers=memberDetails.filter(member=>paymentFrequency.has(member.id)).map(member=>({
+   ...member,paid:true,paymentFrequency:paymentFrequency.get(member.id),
+  }));
+  await writeMemberDetails(sheets,detailsBook,payingMembers,from,to,observed,'payment');
  }
  await writeSnapshot(sheets,process.env.SPREADSHEET_ID,rows);
  const received=rows.flatMap(row=>JSON.parse(row[3])).reduce((sum,row)=>sum+(row[3]??0),0);
