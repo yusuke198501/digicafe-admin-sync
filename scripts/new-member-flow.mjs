@@ -68,7 +68,7 @@ export function memberLoginDetails(details,members,verified,day){
  });
 }
 
-export function cohortRows({from,to,observed,members,verified,payments,broadcast,verifiedSendStates=null}){
+export function cohortRows({from,to,observed,members,verified,payments,broadcast,verifiedSendStates=null,paymentFrequency=null}){
  const byDate=new Map();
  for(let day=from;day<=to;day=addDays(day,1))byDate.set(day,new Map());
  const ids=new Set();
@@ -114,7 +114,14 @@ export function cohortRows({from,to,observed,members,verified,payments,broadcast
     if(!replied)row[9]++;
    }
   }
-  if(payments?.has(id))row[5]++;
+  if(paymentFrequency&&row.length===16)row.push(0,0,0,0);
+  if(payments?.has(id)){
+   row[5]++;
+   if(paymentFrequency){
+    const count=paymentFrequency.get(id);
+    row[count>=1&&count<=3?15+count:19]++;
+   }
+  }
   const seventhDay=addDays(registered,7);
   if(seventhDay<observationDay){
    row[6]++;
@@ -181,7 +188,12 @@ async function main(){
  const verifiedDetails=parseVerifiedDetails(verifiedHtml,from,to,senders);
  const verified=new Set(verifiedDetails.map(({id})=>id));
  const verifiedSendStates=new Map(verifiedDetails.map(({id,sent})=>[id,sent]));
- const rows=cohortRows({from,to,observed,members,verified,payments,broadcast,verifiedSendStates});
+ const {fetchDepositFrequency}=await import('./payment-points.js');
+ const targets=new Map(members.filter(member=>payments.has(member.id)).map(member=>[member.id,{registered:member.registered,total:payments.get(member.id)}]));
+ const paymentFrequency=await fetchDepositFrequency(targets,observed,process.env.ADMIN_DIGICAFE_USERNAME,process.env.ADMIN_DIGICAFE_PASSWORD);
+ const rows=cohortRows({from,to,observed,members,verified,payments,broadcast,verifiedSendStates,paymentFrequency});
+ const frequencyTotals=[1,2,3].map(count=>[...paymentFrequency.values()].filter(value=>value===count).length);
+ console.log(JSON.stringify({newMemberDepositFrequency:{from,to,payers:targets.size,counts:frequencyTotals,unknown:targets.size-paymentFrequency.size}}));
  if(detailsBook){
   const memberDetails=parseMemberDetails(membersHtml,members,senders);
   const recipients=memberDetails.flatMap(member=>{
