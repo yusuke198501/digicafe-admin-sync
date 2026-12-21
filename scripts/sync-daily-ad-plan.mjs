@@ -72,6 +72,10 @@ async function run() {
   if (!plan || !analysis || !credentials || plan === analysis) throw new Error('集計シートの接続設定を確認してください');
   const today = jstToday();
   const target = AD_PLAN_REPORT_DATE || iso(Date.parse(today) - dayMillis);
+  if (!AD_PLAN_REPORT_DATE && target > lastDay) {
+    console.log('12月分の更新期間は終了しました');
+    return;
+  }
   if (!/^2026-12-(2\d|3[01])$/.test(target) || target < firstDay || target > lastDay || target >= today) {
     throw new Error('対象日は2026/12/20〜31の終了日を指定してください');
   }
