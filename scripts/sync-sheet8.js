@@ -685,7 +685,7 @@ async function main() {
     url.search = memberQuery(html,date,type);
     const report=await partnerGet(url.href);
     const total=parseMembers(report);
-    if(type==='message_sent'&&!finalSnapshot){
+    if(type==='message_sent'){
       try{paidSenderCohorts=parsePaidSenderCohorts(report,date,total);}
       catch(error){console.warn('WARNING: 登録時期別の送信人数を集計できません。 '+safeFetchFailure(error));}
     }
