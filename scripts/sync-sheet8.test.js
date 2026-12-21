@@ -31,6 +31,9 @@ test('paid male sender cohorts partition the same complete report across the new
   assert.throws(()=>parsePaidSenderCohorts(report(),date,3));
   assert.throws(()=>parsePaidSenderCohorts(report('1'),date,2));
   assert.throws(()=>parsePaidSenderCohorts(report('2','2027-01-01'),date,2));
+  assert.throws(()=>parsePaidSenderCohorts(report('2','2027-01-03'),date,2));
+  assert.deepEqual(parsePaidSenderCohorts(report('2','2027-01-03'),date,2,'2027-01-03'),[1,1,0]);
+  assert.throws(()=>parsePaidSenderCohorts(report('2','2027-01-04'),date,2,'2027-01-03'));
   assert.throws(()=>parsePaidSenderCohorts(report().replace('name="is_paying" type="radio" value="1"','name="is_paying" type="radio" value="0"'),date,2));
 });
 test('member query preserves checked area and paid cohort, clears other dates',()=>{

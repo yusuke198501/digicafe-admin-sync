@@ -172,7 +172,7 @@ export function parseMembers(html) {
   if (count >= 10000) throw new Error('会員一覧の上限に達しています。');
   return count;
 }
-export function parsePaidSenderCohorts(html,date,total) {
+export function parsePaidSenderCohorts(html,date,total,observedDate=date) {
   const $=cheerio.load(html);
   const form=$('input[name="sum"]').closest('form');
   if(form.length!==1||!form.find('[name="sex"][value="0"]:checked').length||
@@ -201,7 +201,10 @@ export function parsePaidSenderCohorts(html,date,total) {
     const registered=datePart(cells.eq(registrationIndex).text());
     const sent=datePart(cells.eq(sendIndex).text());
     const registrationDate=new Date(registered+'T00:00:00Z');
-    if(!/^\d+$/.test(id)||seen.has(id)||sent!==date||!Number.isFinite(registrationDate.getTime())||
+    const sendDate=new Date(sent+'T00:00:00Z');
+    // The date filter matches sends on the requested day. The displayed last send may be newer.
+    if(!/^\d+$/.test(id)||seen.has(id)||sent<date||sent>observedDate||!Number.isFinite(sendDate.getTime())||
+      sendDate.toISOString().slice(0,10)!==sent||!Number.isFinite(registrationDate.getTime())||
       registrationDate.toISOString().slice(0,10)!==registered||registered>date)
       throw Error('送信会員一覧の行を確認できません。');
     seen.add(id);
@@ -686,7 +689,7 @@ async function main() {
     const report=await partnerGet(url.href);
     const total=parseMembers(report);
     if(type==='message_sent'){
-      try{paidSenderCohorts=parsePaidSenderCohorts(report,date,total);}
+      try{paidSenderCohorts=parsePaidSenderCohorts(report,date,total,finalSnapshot?actualTimestamp.slice(0,10):date);}
       catch(error){console.warn('WARNING: 登録時期別の送信人数を集計できません。 '+safeFetchFailure(error));}
     }
     return [total];
