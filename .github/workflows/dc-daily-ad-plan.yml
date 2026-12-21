@@ -1,0 +1,44 @@
+name: DC 日ごと想定の前日実績
+
+on:
+  workflow_dispatch:
+    inputs:
+      report_date:
+        description: 対象日（省略時は日本時間の前日）
+        type: string
+      dry_run:
+        description: 読み取りと照合のみ
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dc-daily-ad-plan
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: [self-hosted, Windows, X64, UF-0049]
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - name: Verify dedicated runner
+        run: if ($env:COMPUTERNAME -ne 'UF-0049') { throw 'This job must run on UF-0049.' }
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node scripts/sync-daily-ad-plan.mjs
+        env:
+          AD_PLAN_REPORT_DATE: ${{ inputs.report_date }}
+          AD_PLAN_DRY_RUN: ${{ inputs.dry_run }}
+          AD_PLAN_SPREADSHEET_ID: ${{ secrets.DC_DAILY_AD_PLAN_SPREADSHEET_ID }}
+          AD_PLAN_ANALYSIS_ID: ${{ secrets.DC_DAILY_AD_PLAN_ANALYSIS_ID }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
