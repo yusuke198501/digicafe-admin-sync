@@ -5,6 +5,7 @@ import {createPartnerReportPool,safeFetchFailure} from './partner-report-pool.js
 import {networkRetry} from './network-retry.js';
 import {BOX_UNREAD_URL} from './box-unread.js';
 import {boxSnapshotValues} from './box-snapshot.js';
+import {ensureRecentUnreadColumns,recentUnreadEndColumn,recentUnreadStart} from './box-aged-unread.js';
 import {refreshBoxUnreadCharts} from './box-unread-charts.mjs';
 import { appendFileSync } from 'node:fs';
 import { refreshGa4Chart } from './ga4-chart.mjs';
@@ -651,9 +652,10 @@ async function main() {
     console.log(JSON.stringify({boxAcquisition:{boxes:['A','B','C','E','H','I','J','M','Q'],availableFields:values.map(v=>v!==''),source:BOX_UNREAD_URL}}));
     return values;
   }).catch(()=>{console.warn('WARNING: BOX取得に失敗。AH:BQは空欄で記録します。');return Array(36).fill('');});
-  const agedUnreadPromise=finalSnapshot?Promise.resolve(Array(9).fill('')):pool.getAgedUnread().catch(error=>{
-    console.warn('WARNING: 24時間以上のBOX未読数を取得できません。BR:BZを空欄で記録します。 '+safeFetchFailure(error));
-    return Array(9).fill('');
+  const blankUnread={aged:Array(9).fill(''),recent:Array(9).fill('')};
+  const unreadWindowsPromise=finalSnapshot?Promise.resolve(blankUnread):pool.getUnreadWindows().catch(error=>{
+    console.warn('WARNING: BOX未読の経過時間別件数を取得できません。 '+safeFetchFailure(error));
+    return blankUnread;
   });
   // Independent metric groups run concurrently. One missing table, failed
   // request, or authentication failure cannot abort the remaining metrics.
@@ -755,8 +757,8 @@ async function main() {
       console.warn('WARNING: 集客コード別の登録数・年確数を取得できません。 '+safeFetchFailure(error));
       return {};
     }):Promise.resolve({});
-  const [boxUnread,agedUnread,todayBilling,monthBilling,codeBilling,monthAge,codeRegistrations,pointBalance] = await Promise.all([
-    unreadPromise,agedUnreadPromise,todayBillingPromise,monthBillingPromise,codeBillingPromise,monthAgePromise,codeRegistrationsPromise,pointBalancePromise,
+  const [boxUnread,unreadWindows,todayBilling,monthBilling,codeBilling,monthAge,codeRegistrations,pointBalance] = await Promise.all([
+    unreadPromise,unreadWindowsPromise,todayBillingPromise,monthBillingPromise,codeBillingPromise,monthAgePromise,codeRegistrationsPromise,pointBalancePromise,
   ]);
   if (!collectionWindowValid(start,new Date())) throw new Error('取得が4分以上経過、または日付が変わりました。追記しません。');
   const row = carryForwardZeros(buildSnapshotRow({timestamp,sent,received,senders,logins,payers,amount,broadcastSent,broadcastReceived,maleReceived,maleReceivers,clicks,registrations,currentDau,currentReceived,currentCohortPayers,currentCohortAmount,priorDau,priorReceived,priorCohortPayers,priorCohortAmount,allUsagePt,paymentPoints,voluntaryLeaves,ageVerifications}),previous);
@@ -770,7 +772,7 @@ async function main() {
   row.push(todayDau,todayReceived);
   const todayPair = carryForwardZeros([timestamp,...Array(30).fill(''),todayDau,todayReceived],previous);
   row[31]=todayPair[31]; row[32]=todayPair[32];
-  row.push(...boxUnread,...agedUnread,...todayBilling,...monthBilling);
+  row.push(...boxUnread,...unreadWindows.aged,...todayBilling,...monthBilling);
   if(codeSnapshotEnabled){
     row.push(codeSnapshotCell(clicksByCode,codeBilling,codeRegistrations));
     const available=code=>({registration:codeRegistrations[code]?.map(Number.isSafeInteger)??[],billing:codeBilling[code]?.map(Number.isSafeInteger)??[]});
@@ -798,8 +800,19 @@ async function main() {
   catch(error){console.warn('WARNING: グロス売上は未取得です。 '+safeFetchFailure(error));}
   const appendGross=gross!==undefined&&billingHeaders[24]===grossSalesHeader;
   // Null cells are skipped by Sheets updates, preserving separately collected metrics.
-  const values=appendGross?[...row,...Array(102-row.length).fill(null),gross]:row;
-  const endColumn=appendGross?'CY':pointBalanceEnabled?'CK':pointActivityEnabled?'CI':monthAgeEnabled?'CG':codeSnapshotEnabled?'CE':monthBillingEnabled?'CD':todayBillingEnabled?'CB':'BZ';
+  let values=appendGross?[...row,...Array(102-row.length).fill(null),gross]:row;
+  let endColumn=appendGross?'CY':pointBalanceEnabled?'CK':pointActivityEnabled?'CI':monthAgeEnabled?'CG':codeSnapshotEnabled?'CE':monthBillingEnabled?'CD':todayBillingEnabled?'CB':'BZ';
+  let appendRecentUnread=false;
+  if(!finalSnapshot&&unreadWindows.recent.some(Number.isSafeInteger)){
+    try{
+      await ensureRecentUnreadColumns(sheets,spreadsheetId,gridWidth);
+      values=[...values,...Array(recentUnreadStart-values.length).fill(null),...unreadWindows.recent];
+      endColumn=recentUnreadEndColumn;
+      appendRecentUnread=true;
+    }catch(error){console.warn('WARNING: 6時間以内のBOX未読数の記録列を確認できません。 '+safeFetchFailure(error));}
+  }else if(!finalSnapshot){
+    console.warn('WARNING: 6時間以内のBOX未読数が応答にありません。');
+  }
   const result = finalSnapshot ? await saveFinalSnapshot(sheets,spreadsheetId,timestamps,values) :
     await sheets.spreadsheets.values.append({
       spreadsheetId,range:`${SHEET}!A:${endColumn}`,valueInputOption:'RAW',insertDataOption:'INSERT_ROWS',
@@ -812,13 +825,17 @@ async function main() {
   const verified = read?.[0]?.slice(0,row.length)??[];
   while (verified.length < row.length && row.slice(verified.length).every(v => v === '')) verified.push('');
   if (JSON.stringify(verified) !== JSON.stringify(row)) throw new Error('追記後の照合に失敗しました。');
+  if(appendRecentUnread){
+    if(unreadWindows.recent.some((count,i)=>count!==(read?.[0]?.[recentUnreadStart+i]??'')))throw Error('6時間以内のBOX未読数の追記後の照合に失敗しました。');
+    console.log(JSON.stringify({recentBoxUnreadSaved:{timestamp,boxesRecorded:unreadWindows.recent.filter(Number.isSafeInteger).length}}));
+  }
   console.log(JSON.stringify({range,timestamp:row[0],fieldCount:row.length,boxFieldsAvailable:row.slice(33).map(v=>v!=='')}));
   if(gross!==undefined)try{
     if(appendGross){
       if(read?.[0]?.[102]!==gross)throw Error('グロス売上の追記後の照合に失敗しました。');
     }else{
       const rowNumber=Number(range.match(/!A(\d+):/)?.[1]);
-      await saveGrossSales(sheets,spreadsheetId,gridWidth,[[rowNumber,gross]]);
+      await saveGrossSales(sheets,spreadsheetId,appendRecentUnread?Math.max(gridWidth,recentUnreadStart+unreadWindows.recent.length):gridWidth,[[rowNumber,gross]]);
     }
     console.log(JSON.stringify({grossSalesSaved:{timestamp,amount:gross}}));
   }catch(error){console.warn('WARNING: グロス売上を照合できません。 '+safeFetchFailure(error));}

@@ -1,7 +1,7 @@
 import axios from 'axios';
 import {wrapper} from 'axios-cookiejar-support';
 import {CookieJar} from 'tough-cookie';
-import {AGED_UNREAD_URL,parseAgedUnread} from './box-aged-unread.js';
+import {AGED_UNREAD_URL,parseUnreadWindows} from './box-aged-unread.js';
 import {retryableNetworkFailure} from './network-retry.js';
 
 const BASE='https://log.digicafe.jp/partner/';
@@ -34,7 +34,7 @@ export function createReportPool({createSession,size=3,timeoutMs=90000,deadline=
      ?await worker.session.post(AGED_UNREAD_URL,null,{timeout:Math.min(20_000,left),maxRedirects:0,headers:{'X-Requested-With':'XMLHttpRequest',Referer:BASE+'marketing/message'}})
      :await worker.session.get(task.url,{timeout:Math.min(timeoutMs,left)});
     if(task.agedUnread){
-     const values=parseAgedUnread(response.data);
+     const values=parseUnreadWindows(response.data);
      log({requestId,path,attempt,result:'success',status:response.status,elapsedMs:now()-started,queueMs:started-task.queuedAt});
      return values;
     }
@@ -54,7 +54,7 @@ export function createReportPool({createSession,size=3,timeoutMs=90000,deadline=
  }
  function drain(){for(const worker of workers){if(worker.busy||!queue.length)continue;const task=queue.shift();worker.busy=true;perform(worker,task).then(task.resolve,task.reject).finally(()=>{worker.busy=false;drain();});}}
  return {
-  getAgedUnread(){
+  getUnreadWindows(){
    return new Promise((resolve,reject)=>{queue.push({url:AGED_UNREAD_URL,agedUnread:true,resolve,reject,queuedAt:now()});drain();});
   },
   get(url){
