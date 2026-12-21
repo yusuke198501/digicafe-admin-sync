@@ -8,10 +8,10 @@ test('rejects missing, duplicate, malformed, stale and unauthenticated pages',()
  assert.throws(()=>parseBoxUnread(html.replace('19:00:39','19:05:39'),{now}));
 });
 
-import {parseAgedUnread} from './box-aged-unread.js';
-test('BOX aged unread reads over_24h only, distinguishes zero from missing, and rejects legacy totals',()=>{
- const data={body:JSON.stringify({A:{total:80,within_6h:42,over_24h:'11'},B:{total:0,over_24h:0},C:31,E:{total:12,over_24h:13},H:{total:7},Q:{total:5,over_24h:2}})};
- assert.deepEqual(parseAgedUnread(JSON.stringify(data)),[11,0,'','','','','','',2]);
- assert.throws(()=>parseAgedUnread({body:{A:50}}));
- assert.throws(()=>parseAgedUnread('<html>Sign in</html>'));
+import {parseUnreadWindows} from './box-aged-unread.js';
+test('BOX unread windows preserve zero, reject invalid counts, and allow independent coverage',()=>{
+ const data={body:JSON.stringify({A:{total:80,within_6h:42,over_24h:'11'},B:{total:0,within_6h:'0',over_24h:0},C:31,E:{total:12,within_6h:5,over_24h:13},H:{total:7,within_6h:8},Q:{total:5,over_24h:2}})};
+ assert.deepEqual(parseUnreadWindows(JSON.stringify(data)),{aged:[11,0,'','','','','','',2],recent:[42,0,'',5,'','','','','']});
+ assert.throws(()=>parseUnreadWindows({body:{A:50}}));
+ assert.throws(()=>parseUnreadWindows('<html>Sign in</html>'));
 });
