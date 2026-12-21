@@ -2,13 +2,14 @@ const firstDay = '2026-12-20';
 const lastDay = '2026-12-31';
 const planTab = '日ごと想定';
 const planSheetId = 59379588;
+const summarySpreadsheetId = '1ZRmMQTiTcYR8aWsbF_ZnPccnILKhjEXW9zgqPgHgzik';
+const summaryCostColumn = 37; // AL
 const dayMillis = 86400000;
 const known = new Map([
   [5, 'none'], [6, 'tec923'], [7, 'tec559'], [8, 'tec872'], [9, 'tec835'],
   [10, 'bbridgepid19466'], [12, 'tec970'],
 ]);
-const internalFees = new Set(['SE_2887_pDCDe2', 'SE_3380_p8775']);
-const amount = value => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+const amount = value => Number.isFinite(value) && value >= 0;
 const count = value => Number.isSafeInteger(value) && value >= 0;
 const sum = values => values.reduce((total, value) => total + value, 0);
 const iso = value => new Date(value).toISOString().slice(0, 10);
@@ -40,30 +41,18 @@ function registrations(rows, codeAt, valueAt, total) {
   return rows.length && sum([...results.values()]) === total ? results : null;
 }
 
-function otherExpenses(progress, media, expenses, daily, registrationsTotal, day, seo) {
-  const report = daily.find(row => row[0] === serial(day));
-  if (!report || report[23] !== registrationsTotal || !amount(report[3]) ||
-      Math.abs(sum(expenses.slice(2).map(row => row[0] || 0)) - report[3]) > 0.01) return null;
-  const excluded = new Set([...known.values(), ...seo]);
-  const assigned = new Map();
-  for (const row of media) {
-    const id = row[3], code = row[4];
-    if (!id || !code) continue;
-    if (!assigned.has(id)) assigned.set(id, new Set());
-    assigned.get(id).add(code);
+function dailyAdCosts(rows) {
+  if (rows[0]?.[summaryCostColumn - 2] !== '広告費原価' || rows[1]?.[summaryCostColumn] !== '結果') {
+    throw new Error('DC集計「総合」のAL列に広告費原価の結果を確認できません');
   }
-  let other = 0;
-  for (const [index, row] of expenses.slice(2).entries()) {
-    if (row[0] == null || row[0] === '' || row[0] === 0) continue;
-    if (!amount(row[0])) return null;
-    const record = progress[index + 2];
-    const id = record?.[1], code = record?.[13];
-    if (!id) return null;
-    const codes = code ? [code] : [...(assigned.get(id) ?? [])];
-    if (codes.some(value => excluded.has(value)) && codes.some(value => !excluded.has(value))) return null;
-    if (!internalFees.has(id) && !codes.some(value => excluded.has(value))) other += row[0];
+  const costs = new Map();
+  for (const row of rows.slice(2)) {
+    const date = row[0];
+    if (!Number.isSafeInteger(date)) continue;
+    if (costs.has(date)) throw new Error('DC集計「総合」の日付が重複しています');
+    costs.set(date, row[summaryCostColumn]);
   }
-  return other;
+  return costs;
 }
 
 async function run() {
@@ -84,21 +73,24 @@ async function run() {
   const sheets = google.sheets({version: 'v4', auth});
   const get = async (id, tab, range, valueRenderOption = 'UNFORMATTED_VALUE') =>
     (await sheets.spreadsheets.values.get({spreadsheetId: id, range: `'${tab}'!${range}`, valueRenderOption})).data.values ?? [];
-  const [grid, existing, member, media, ledgerHeaders, closeRows, daily] = await Promise.all([
+  const [grid, existing, member, media, closeRows, summary] = await Promise.all([
     get(plan, planTab, 'A1:BK14'), get(plan, planTab, 'A1:BK14', 'FORMULA'),
     get(plan, '当月data', 'A1:AH1293'), get(plan, '集客総合_202612', 'A1:H357'),
-    get(plan, '獲得進捗総合', 'A1:GM2', 'FORMATTED_VALUE'), get(analysis, 'シート8', 'A1:A'),
-    get(plan, '集計総合（日毎）', 'A1:X67'),
+    get(analysis, 'シート8', 'A1:A'), get(summarySpreadsheetId, '総合', 'A1:AL40'),
   ]);
   const seo = new Set(media.filter(row => row[1] === 'SEO' && row[2] === '自社WEB媒体' && row[4]).map(row => row[4]));
   if (!seo.size || member[0]?.[1] !== '項目') throw new Error('男性登録数または自社媒体SEOの集計元を確認できません');
-  let progress, fallback;
+  const costs = dailyAdCosts(summary);
+  let fallback;
   const dryRun = AD_PLAN_DRY_RUN === 'true';
   let targetReady = false;
   for (let day = dryRun ? target : firstDay; day <= target; day = iso(Date.parse(day) + dayMillis)) {
     const {goal, actual, expense, cv} = planColumns(grid, day);
-    const hasCompleteRows = grid.slice(3, 14).every(row => amount(row[actual]) && count(row[actual + 1]));
-    if (hasCompleteRows && !dryRun && day !== target) continue;
+    const adCost = costs.get(serial(day));
+    const matchesAdCost = amount(adCost) && grid[3][actual] === adCost;
+    const hasCompleteRows = grid.slice(3, 14).every((row, index) =>
+      (index === 10 ? Number.isFinite(row[actual]) : amount(row[actual])) && count(row[actual + 1]));
+    if (hasCompleteRows && matchesAdCost && !dryRun && day !== target) continue;
     const close = closeRows.findLastIndex(row => String(row[0]).replaceAll('/', '-').startsWith(`${day} 23:59`));
     const total = close < 0 ? null : (await get(analysis, 'シート8', `M${close + 1}`))[0]?.[0];
     if (!count(total)) { console.log(`${day} シート8の最終CV待ち`); continue; }
@@ -112,57 +104,55 @@ async function run() {
     }
     if (!byCode) { console.log(`${day} コード別CVと最終CVが未一致`); continue; }
 
-    const dateHeading = `${day.slice(5, 7)}/${day.slice(8, 10)}`;
-    const ledgerColumn = ledgerHeaders[1].findIndex((value, index) => value === '売上' && String(ledgerHeaders[0][index]).startsWith(dateHeading));
-    if (ledgerColumn < 0) throw new Error(`${day} の獲得進捗総合の列を確認できません`);
-    progress ??= await get(plan, '獲得進捗総合', 'A1:N');
-    const entries = await get(plan, '獲得進捗総合', `${column(ledgerColumn)}1:${column(ledgerColumn)}`);
-    const other = otherExpenses(progress, media, entries, daily, total, day, seo);
     const cvByRow = new Map([...known].map(([row, code]) => [row, byCode.get(code) ?? 0]));
     cvByRow.set(11, sum([...seo].map(code => byCode.get(code) ?? 0)));
     cvByRow.set(13, 0);
     const computedOtherCv = total - sum([...cvByRow.values()]);
-    const projectedCost = sum([...cvByRow].filter(([row]) => row !== 5 && row !== 13)
-      .map(([row, value]) => {
-        if (!amount(grid[row - 1][2])) throw new Error(`${day} の単価を確認できません`);
-        return value * grid[row - 1][2];
-      }));
+    for (const row of cvByRow.keys()) {
+      if (row !== 5 && row !== 13 && !amount(grid[row - 1][2])) throw new Error(`${day} の単価を確認できません`);
+    }
     const goalAmount = grid[12][actual - 2];
     if (!count(computedOtherCv) || !amount(goalAmount)) throw new Error(`${day} の内訳と合計を照合できません`);
 
     const requests = [];
-    const patch = (row, offset, value, note) => {
+    const patch = (row, offset, value, note, replace = false) => {
       const col = actual + offset;
       const alreadyEntered = existing[row - 1]?.[col] != null && existing[row - 1]?.[col] !== '';
-      if (alreadyEntered || (value == null && !note)) return;
-      const cell = value == null ? {} : {userEnteredValue: typeof value === 'number' ? {numberValue: value} : {formulaValue: value}};
+      if (alreadyEntered && !replace) return;
+      const cell = {userEnteredValue: typeof value === 'number' ? {numberValue: value} : {formulaValue: value}};
       if (note) cell.note = note;
       requests.push({updateCells: {start: {sheetId: planSheetId, rowIndex: row - 1, columnIndex: col}, rows: [{values: [cell]}], fields: 'userEnteredValue,note'}});
     };
-    patch(4, 0, `=IF(COUNT(${expense}5:${expense}14)=10,SUM(${expense}5:${expense}14),"")`, '日ごと想定のルールで集計。単価×CV、管理費は目標、それ以外は元帳。');
+    if (amount(adCost) && (!matchesAdCost || !Number.isFinite(grid[13][actual]))) {
+      patch(4, 0, `=IF(COUNT(${expense}5:${expense}14)=10,SUM(${expense}5:${expense}14),"")`,
+        '合計はDC集計「総合」のAL列（広告費原価の結果）。', true);
+      patch(14, 0, `=${adCost}-SUM(${expense}5:${expense}13)`,
+        'DC集計「総合」AL列の広告費から、上の実績内訳を引いた差額。', true);
+    }
     patch(4, 1, total);
     for (const [row, value] of cvByRow) {
       patch(row, 1, value);
       patch(row, 0, row === 5 ? 0 : row === 13 ? `=${goal}13` : `=$C${row}*${cv}${row}`);
     }
     patch(14, 1, `=$${cv}$4-SUM(${cv}5:${cv}13)`);
-    patch(14, 0, other, other == null ? 'コード別広告費と日次元帳の締め値の照合待ち。' : '獲得進捗総合で、個別計上済みの媒体、自社媒体SEOと管理費・デザインを除いた額。');
     if (!dryRun && requests.length) {
       await sheets.spreadsheets.batchUpdate({spreadsheetId: plan, requestBody: {requests}});
     }
-    const expected = other == null ? null : projectedCost + goalAmount + other;
     if (!dryRun || hasCompleteRows) {
       const check = await get(plan, planTab, `${expense}4:${cv}14`);
       if (check[0]?.[1] !== total || check[10]?.[1] !== computedOtherCv ||
           [...cvByRow].some(([row, value]) => check[row - 4]?.[1] !== value) ||
-          expected != null && Math.abs((check[0]?.[0] ?? Infinity) - expected) > 0.01) {
+          amount(adCost) && (!dryRun || matchesAdCost) && check[0]?.[0] !== adCost) {
         throw new Error(`${day} の実績列が計算結果と一致しません`);
       }
     }
-    if (day === target) targetReady = other != null;
-    console.log(`${day} CVは照合済み、広告費は${expected == null ? '元帳待ち' : '照合済み'}${dryRun ? ' [dry run]' : ''}`);
+    if (day === target) targetReady = amount(adCost);
+    const expenseStatus = amount(adCost)
+      ? `DC集計「総合」AL列 ${adCost}円${dryRun && !matchesAdCost ? 'を反映予定' : 'と一致'}`
+      : 'DC集計「総合」AL列の結果待ち';
+    console.log(`${day} CVは照合済み、広告費は${expenseStatus}${dryRun ? ' [dry run]' : ''}`);
   }
-  if (!targetReady) throw new Error(`${target} の確定データが未着。次の実行でも空欄を再確認します`);
+  if (!targetReady) throw new Error(`${target} の確定データが未着。次の実行で再確認します`);
 }
 
 run().catch(error => {
