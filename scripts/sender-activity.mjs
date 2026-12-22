@@ -8,7 +8,8 @@ const contactSheetId=206122224;
 const header=['照合時刻（JST）','対応候補','未返信確認済み','判定保留'];
 const listHeader=['会員ID','最も早い未返信送信日時（JST）','未返信を確認した相手の数','判定','BOX','MKT相手ID'];
 const contactHeader=['集計時刻（JST）','今日未送信','BOX別人数'];
-const contactColumns=['会員ID','最終送信日時（JST）','相手ID','BOX区分','最終ログイン日時（JST）'];
+const contactColumns=['会員ID','最終送信日時（JST）','相手ID','BOX区分','最終ログイン日時（JST）','最終個別返信日時（JST）'];
+const contactColumnEnds={4:'D',5:'E',6:'F'};
 const selectedColumns='properties(sheetId,title,gridProperties(rowCount,columnCount))';
 const shardCount=127;
 const pageSize=350;
@@ -139,19 +140,23 @@ function readActions(ops,inbound){
  },'action_id');
 }
 
-function replyStatus(messages,actions){
- if(!messages?.length)return 'no_mail';
+function inspectReplies(messages,actions){
+ if(!messages?.length)return {status:'no_mail',lastConfirmedAt:null};
  const assigned=new Set();
  let unresolved=false;
+ let lastConfirmedAt=null;
  for(const [,,,at] of messages){
   const nearby=(actions??[]).filter(row=>Math.abs(seconds(at)-seconds(row[3]))<=matchSeconds);
   // A manual action is conclusive only when no other send kind could match this mail.
-  if(nearby.length&&nearby.every(row=>row[4]==='message'))return 'replied';
+  if(nearby.length&&nearby.every(row=>row[4]==='message')){
+   if(lastConfirmedAt===null||at>lastConfirmedAt)lastConfirmedAt=at;
+   continue;
+  }
   const unmatched=nearby.filter(row=>!assigned.has(row[2])).sort((a,b)=>Math.abs(seconds(at)-seconds(a[3]))-Math.abs(seconds(at)-seconds(b[3])));
   if(!unmatched.length||nearby.some(row=>row[4]!=='list')){unresolved=true;continue;}
   assigned.add(unmatched[0][2]);
  }
- return unresolved?'pending':'broadcast_only';
+ return {status:lastConfirmedAt?'replied':unresolved?'pending':'broadcast_only',lastConfirmedAt};
 }
 
 export async function collectSenderActivity(mail,ops,observed){
@@ -175,7 +180,15 @@ export async function collectSenderActivity(mail,ops,observed){
   requireValue(ids.has(member)&&id(peer)&&stamp(sent)&&sent>=range.from&&sent<yesterday&&!pairDates.has(key),'invalid_mkt_pair');
   pairDates.set(key,sent);
  }
- const inbound=await readInbound(mail,pairs,observed);
+ // Both lists use the same reverse-direction mail and operations log for a given pair.
+ for(const [member,peer,sent,kind] of contacts){
+  if(kind!=='mkt')continue;
+  const key=pairKey(member,peer),previous=pairDates.get(key);
+  requireValue(!previous||previous===sent,'last_contact_pair_mismatch');
+  pairDates.set(key,sent);
+ }
+ const inboundPairs=[...pairDates.entries()].map(([key,sent])=>[...key.split('/'),sent]);
+ const inbound=await readInbound(mail,inboundPairs,observed);
  for(const [member,peer,no,at] of inbound){
   const sent=pairDates.get(pairKey(member,peer));
   requireValue(sent&&id(no)&&stamp(at)&&at>=sent&&at<=observed,'invalid_inbound_mail');
@@ -184,9 +197,10 @@ export async function collectSenderActivity(mail,ops,observed){
  const messagesByPair=byPair(inbound),actionsByPair=byPair(actions);
  for(const [member,peer,no,at] of actions)
   requireValue(messagesByPair.has(pairKey(member,peer))&&id(no)&&stamp(at),'invalid_send_action');
+ const replies=new Map([...messagesByPair].map(([key,messages])=>[key,inspectReplies(messages,actionsByPair.get(key))]));
  const waitingByMember=new Map(), pending=new Set();
  for(const [member,peer,sent] of pairs){
-  const key=pairKey(member,peer),status=replyStatus(messagesByPair.get(key),actionsByPair.get(key));
+  const status=replies.get(pairKey(member,peer))?.status??'no_mail';
   if(status==='pending'){pending.add(member);continue;}
   if(status==='replied')continue;
   const waiting=waitingByMember.get(member)??[];
@@ -209,8 +223,12 @@ export async function collectSenderActivity(mail,ops,observed){
   if(/^[A-S]$/.test(box))boxes.set(peer,box);
  }
  waiting.sort((a,b)=>a.first.sent.localeCompare(b.first.sent)||Number(a.member)-Number(b.member));
- const lastContacts=contacts.map(([member,peer,sent,kind,lastLogin])=>[member,sent,peer,
-  kind==='mkt'?boxes.get(peer)??'unknown':kind,lastLogin]);
+ const lastContacts=contacts.map(([member,peer,sent,kind,lastLogin])=>{
+  const reply=replies.get(pairKey(member,peer));
+  const latestReply=kind==='other'?'対象外':kind==='unclassified'?'判定保留':
+   reply?.lastConfirmedAt??(reply?.status==='pending'?'判定保留':'個別返信なし');
+  return [member,sent,peer,kind==='mkt'?boxes.get(peer)??'unknown':kind,lastLogin,latestReply];
+ });
  lastContacts.sort((a,b)=>a[3].localeCompare(b[3],'en')||b[1].localeCompare(a[1])||Number(a[0])-Number(b[0]));
  return {observed,counts,candidates:ids.size,pending:pending.size,lastContacts,rows:waiting.map(({member,first,peerCount})=>
   [member,first.sent,peerCount,first.status==='no_mail'?'返信なし':'同報のみ',boxes.get(first.peer)??'BOX不明',first.peer])};
@@ -253,8 +271,8 @@ async function saveSnapshot(sheets,report){
  if(contactSheet){
   const contactWidth=contactSheet.gridProperties?.columnCount;
   requireValue(contactSheet.title===contactTab&&contactSheet.sheetId===contactSheetId&&
-   (contactWidth===4||contactWidth===contactColumns.length),'unexpected_contact_sheet');
-  const previousContact=(await sheets.spreadsheets.values.get({spreadsheetId:book,range:tabPrefix+(contactWidth===4?'A1:D3':'A1:E3'),valueRenderOption:'UNFORMATTED_VALUE'})).data.values;
+   Object.hasOwn(contactColumnEnds,contactWidth),'unexpected_contact_sheet');
+  const previousContact=(await sheets.spreadsheets.values.get({spreadsheetId:book,range:tabPrefix+'A1:'+contactColumnEnds[contactWidth]+'3',valueRenderOption:'UNFORMATTED_VALUE'})).data.values;
   requireValue(contactHeader.every((label,i)=>previousContact?.[0]?.[i]===label)&&
    contactColumns.slice(0,contactWidth).every((label,i)=>previousContact?.[2]?.[i]===label)&&
    Number.isSafeInteger(previousContact?.[1]?.[1])&&previousContact[1][1]>=0&&
@@ -269,7 +287,7 @@ async function saveSnapshot(sheets,report){
   fields:'userEnteredValue',rows:contactRows.map(sheetRow)}});
  // Publish the counts and both private lists in the same atomic update.
  await sheets.spreadsheets.batchUpdate({spreadsheetId:book,requestBody:{requests}});
- const check=await sheets.spreadsheets.values.batchGet({spreadsheetId:book,ranges:[prefix+'A1:F'+endRow,tabPrefix+'A1:E'+contactEnd],valueRenderOption:'UNFORMATTED_VALUE'});
+ const check=await sheets.spreadsheets.values.batchGet({spreadsheetId:book,ranges:[prefix+'A1:F'+endRow,tabPrefix+'A1:F'+contactEnd],valueRenderOption:'UNFORMATTED_VALUE'});
  requireValue(JSON.stringify(check.data.valueRanges?.map(range=>range.values))===JSON.stringify([rows,contactRows]),'sender_activity_readback_mismatch');
  return true;
 }
@@ -291,7 +309,8 @@ async function main(){
  }
  console.log(JSON.stringify({observed,counts:report.counts,candidates:report.candidates,confirmed:report.rows.length,
   pending:report.pending,unknownBox:report.rows.filter(row=>row[4]==='BOX不明').length,lastContacts:report.lastContacts.length,
-  lastLoginAvailable:report.lastContacts.filter(row=>row[4]!=='—').length,saved}));
+  lastLoginAvailable:report.lastContacts.filter(row=>row[4]!=='—').length,
+  lastReplyConfirmed:report.lastContacts.filter(row=>stamp(row[5])).length,saved}));
 }
 
 if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url)
