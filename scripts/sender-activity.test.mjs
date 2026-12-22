@@ -16,11 +16,11 @@ test('counts distinct male senders and keeps only confirmed MKT waiting pairs',a
    ['6','1','1','1','0','N00000006'],
   ]),
   peer_uid:[
-   ['1','43','2026-12-19 10:00:00','mkt'],
-   ['2','41','2026-12-18 10:00:00','mkt'],
-   ['3','42','2026-12-18 10:00:00','mkt'],
-   ['4','60','2026-12-18 10:00:00','other'],
-   ['6','70','2026-12-21 10:00:00','unclassified'],
+   ['1','43','2026-12-19 10:00:00','mkt','2026-12-22 09:06:15'],
+   ['2','41','2026-12-18 10:00:00','mkt','2026-12-22 07:01:05'],
+   ['3','42','2026-12-18 10:00:00','mkt','2026-12-21 11:01:04'],
+   ['4','60','2026-12-18 10:00:00','other','2026-12-21 08:50:00'],
+   ['6','70','2026-12-21 10:00:00','unclassified','—'],
   ],
   member_uid:[
    ['1','41','2026-12-18 10:00:00'],
@@ -56,8 +56,8 @@ test('counts distinct male senders and keeps only confirmed MKT waiting pairs',a
  assert.equal(report.pending,1);
  assert.deepEqual(report.rows,[['1','2026-12-18 10:00:00',2,'返信なし','A','41']]);
  assert.equal(report.lastContacts.length,5);
- assert.deepEqual(report.lastContacts.find(row=>row[0]==='2'),['2','2026-12-18 10:00:00','41','A']);
- assert.deepEqual(report.lastContacts.find(row=>row[0]==='6'),['6','2026-12-21 10:00:00','70','unclassified']);
+ assert.deepEqual(report.lastContacts.find(row=>row[0]==='2'),['2','2026-12-18 10:00:00','41','A','2026-12-22 07:01:05']);
+ assert.deepEqual(report.lastContacts.find(row=>row[0]==='6'),['6','2026-12-21 10:00:00','70','unclassified','—']);
 });
 
 test('rejects a truncated candidate list',async()=>{
