@@ -230,7 +230,20 @@ export async function collectSenderActivity(mail,ops,observed){
   return [member,sent,peer,kind==='mkt'?boxes.get(peer)??'unknown':kind,lastLogin,latestReply];
  });
  lastContacts.sort((a,b)=>a[3].localeCompare(b[3],'en')||b[1].localeCompare(a[1])||Number(a[0])-Number(b[0]));
- return {observed,counts,candidates:ids.size,pending:pending.size,lastContacts,rows:waiting.map(({member,first,peerCount})=>
+ const unsentBreakdown={};
+ for(const [key,from,index] of [['sevenDays',range.from,0],['threeDays',range.three,1],['twoDays',range.yesterday,2]]){
+  const breakdown={waitingForUser:0,waitingForUs:0,pending:0,outside:0};
+  for(const [,sent,,,,reply] of lastContacts){
+   if(sent<from)continue;
+   if(reply==='対象外')breakdown.outside++;
+   else if(reply==='個別返信なし')breakdown.waitingForUs++;
+   else if(stamp(reply)&&reply>sent&&reply<=observed)breakdown.waitingForUser++;
+   else breakdown.pending++;
+  }
+  requireValue(Object.values(breakdown).reduce((sum,n)=>sum+n,0)===counts[index]-counts[3],'unsent_breakdown_count_mismatch');
+  unsentBreakdown[key]=breakdown;
+ }
+ return {observed,counts,candidates:ids.size,pending:pending.size,lastContacts,unsentBreakdown,rows:waiting.map(({member,first,peerCount})=>
   [member,first.sent,peerCount,first.status==='no_mail'?'返信なし':'同報のみ',boxes.get(first.peer)??'BOX不明',first.peer])};
 }
 
@@ -254,7 +267,7 @@ async function saveSnapshot(sheets,report){
  requireValue(stamp(old?.[0])&&Number.isSafeInteger(old[2])&&old[2]>=0&&old[2]+4<=sheet.gridProperties.rowCount,'unexpected_previous_snapshot');
  if(old[0]>=report.observed)return false;
  const rows=[header,[report.observed,report.candidates,report.rows.length,report.pending],
-  ['sender-activity-v2',...report.counts],listHeader,...report.rows];
+  ['sender-activity-v2',...report.counts,JSON.stringify(report.unsentBreakdown)],listHeader,...report.rows];
  const endRow=Math.max(rows.length,old[2]+4);
  const requests=[];
  if(width<listHeader.length)requests.push({appendDimension:{sheetId,dimension:'COLUMNS',length:listHeader.length-width}});
@@ -310,7 +323,7 @@ async function main(){
  console.log(JSON.stringify({observed,counts:report.counts,candidates:report.candidates,confirmed:report.rows.length,
   pending:report.pending,unknownBox:report.rows.filter(row=>row[4]==='BOX不明').length,lastContacts:report.lastContacts.length,
   lastLoginAvailable:report.lastContacts.filter(row=>row[4]!=='—').length,
-  lastReplyConfirmed:report.lastContacts.filter(row=>stamp(row[5])).length,saved}));
+  lastReplyConfirmed:report.lastContacts.filter(row=>stamp(row[5])).length,unsentBreakdown:report.unsentBreakdown,saved}));
 }
 
 if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url)

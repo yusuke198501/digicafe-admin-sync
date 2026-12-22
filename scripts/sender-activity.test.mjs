@@ -17,7 +17,7 @@ test('counts distinct male senders and keeps only confirmed MKT waiting pairs',a
    ['7','1','1','1','0','N00000007'],
   ]),
   peer_uid:[
-   ['1','43','2026-12-19 10:00:00','mkt','2026-12-22 09:06:15'],
+   ['1','43','2026-12-20 10:00:00','mkt','2026-12-22 09:06:15'],
    ['2','41','2026-12-18 10:00:00','mkt','2026-12-22 07:01:05'],
    ['3','42','2026-12-18 10:00:00','mkt','2026-12-21 11:01:04'],
    ['4','60','2026-12-18 10:00:00','other','2026-12-21 08:50:00'],
@@ -26,12 +26,12 @@ test('counts distinct male senders and keeps only confirmed MKT waiting pairs',a
   ],
   member_uid:[
    ['1','41','2026-12-18 10:00:00'],
-   ['1','43','2026-12-19 10:00:00'],
+   ['1','43','2026-12-20 10:00:00'],
    ['2','41','2026-12-18 10:00:00'],
    ['3','42','2026-12-18 10:00:00'],
   ],
   mail_no:[
-   ['1','43','101','2026-12-19 11:00:00'],
+   ['1','43','101','2026-12-20 11:00:00'],
    ['2','41','102','2026-12-19 12:00:00'],
    ['3','42','103','2026-12-19 13:00:00'],
    ['2','41','104','2026-12-20 10:00:00'],
@@ -39,7 +39,7 @@ test('counts distinct male senders and keeps only confirmed MKT waiting pairs',a
    ['7','43','106','2026-12-22 09:00:00'],
   ],
   action_id:[
-   ['1','43','501','2026-12-19 11:00:03','list'],
+   ['1','43','501','2026-12-20 11:00:03','list'],
    ['2','41','502','2026-12-19 12:00:04','message'],
    ['2','41','504','2026-12-20 10:00:05','message'],
    ['2','41','505','2026-12-20 10:59:59','list'],
@@ -74,6 +74,11 @@ test('counts distinct male senders and keeps only confirmed MKT waiting pairs',a
  assert.deepEqual(report.lastContacts.map(row=>[row[0],row[5]]).sort(),[
   ['1','個別返信なし'],['2','2026-12-20 10:00:00'],['3','判定保留'],['4','対象外'],['6','判定保留'],['7','2026-12-22 09:00:00'],
  ]);
+ assert.deepEqual(report.unsentBreakdown,{
+  sevenDays:{waitingForUser:2,waitingForUs:1,pending:2,outside:1},
+  threeDays:{waitingForUser:1,waitingForUs:1,pending:1,outside:0},
+  twoDays:{waitingForUser:1,waitingForUs:0,pending:1,outside:0},
+ });
 });
 
 test('rejects a truncated candidate list',async()=>{
