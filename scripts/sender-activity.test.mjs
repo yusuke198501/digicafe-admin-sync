@@ -46,7 +46,7 @@ test('counts distinct male senders and keeps only confirmed MKT waiting pairs',a
  assert.deepEqual(report.counts,[5,2,1,1]);
  assert.equal(report.candidates,4);
  assert.equal(report.pending,1);
- assert.deepEqual(report.rows,[['1','2026-12-18 10:00:00',2,'返信なし','A']]);
+ assert.deepEqual(report.rows,[['1','2026-12-18 10:00:00',2,'返信なし','A','41']]);
 });
 
 test('rejects a truncated candidate list',async()=>{
