@@ -4,7 +4,7 @@ const book='1vMU-I1u4JkgjpZyFH45AYL8QH5KNsEpNlgVvJncuHM8';
 const tab='sender-reply-waiting';
 const sheetId=206122223;
 const header=['照合時刻（JST）','対応候補','未返信確認済み','判定保留'];
-const listHeader=['会員ID','最も早い未返信送信日時（JST）','未返信を確認した相手の数','判定','BOX'];
+const listHeader=['会員ID','最も早い未返信送信日時（JST）','未返信を確認した相手の数','判定','BOX','MKT相手ID'];
 const selectedColumns='properties(sheetId,title,gridProperties(rowCount,columnCount))';
 const pageSize=350;
 const matchSeconds=10;
@@ -177,7 +177,7 @@ export async function collectSenderActivity(mail,ops,observed){
  }
  waiting.sort((a,b)=>a.first.sent.localeCompare(b.first.sent)||Number(a.member)-Number(b.member));
  return {observed,counts,candidates:ids.size,pending:pending.size,rows:waiting.map(({member,first,peerCount})=>
-  [member,first.sent,peerCount,first.status==='no_mail'?'返信なし':'同報のみ',boxes.get(first.peer)??'BOX不明'])};
+  [member,first.sent,peerCount,first.status==='no_mail'?'返信なし':'同報のみ',boxes.get(first.peer)??'BOX不明',first.peer])};
 }
 
 async function saveSnapshot(sheets,report){
@@ -189,8 +189,13 @@ async function saveSnapshot(sheets,report){
  ]);
  const sheet=meta.data.sheets?.find(s=>s.properties?.sheetId===sheetId)?.properties;
  const current=prior.data.values;
- requireValue(sheet?.title===tab&&sheet.gridProperties?.columnCount===5&&current&&
-  header.every((label,i)=>current[0]?.[i]===label)&&listHeader.every((label,i)=>current[3]?.[i]===label),'unexpected_destination_sheet');
+ const width=sheet?.gridProperties?.columnCount;
+ requireValue(sheet?.title===tab&&(width===5||width===listHeader.length)&&current&&
+  header.every((label,i)=>current[0]?.[i]===label)&&listHeader.slice(0,5).every((label,i)=>current[3]?.[i]===label),'unexpected_destination_sheet');
+ if(width===listHeader.length){
+  const peerHeader=await sheets.spreadsheets.values.get({spreadsheetId:book,range:prefix+'F4:F4',valueRenderOption:'UNFORMATTED_VALUE'});
+  requireValue(peerHeader.data.values?.[0]?.[0]===listHeader[5],'unexpected_peer_column');
+ }
  const old=current[1];
  requireValue(stamp(old?.[0])&&Number.isSafeInteger(old[2])&&old[2]>=0&&old[2]+4<=sheet.gridProperties.rowCount,'unexpected_previous_snapshot');
  if(old[0]>=report.observed)return false;
@@ -198,12 +203,13 @@ async function saveSnapshot(sheets,report){
   ['sender-activity-v1',...report.counts],listHeader,...report.rows];
  const endRow=Math.max(rows.length,old[2]+4);
  const requests=[];
+ if(width<listHeader.length)requests.push({appendDimension:{sheetId,dimension:'COLUMNS',length:listHeader.length-width}});
  if(endRow>sheet.gridProperties.rowCount)requests.push({appendDimension:{sheetId,dimension:'ROWS',length:endRow-sheet.gridProperties.rowCount}});
- requests.push({updateCells:{range:{sheetId,startRowIndex:0,endRowIndex:endRow,startColumnIndex:0,endColumnIndex:5},fields:'userEnteredValue',
+ requests.push({updateCells:{range:{sheetId,startRowIndex:0,endRowIndex:endRow,startColumnIndex:0,endColumnIndex:listHeader.length},fields:'userEnteredValue',
   rows:rows.map(row=>({values:row.map(v=>({userEnteredValue:typeof v==='number'?{numberValue:v}:{stringValue:v}}))}))}});
  // Both counts and the private list change in one atomic batch.
  await sheets.spreadsheets.batchUpdate({spreadsheetId:book,requestBody:{requests}});
- const check=await sheets.spreadsheets.values.get({spreadsheetId:book,range:prefix+'A1:E'+endRow,valueRenderOption:'UNFORMATTED_VALUE'});
+ const check=await sheets.spreadsheets.values.get({spreadsheetId:book,range:prefix+'A1:F'+endRow,valueRenderOption:'UNFORMATTED_VALUE'});
  requireValue(JSON.stringify(check.data.values)===JSON.stringify(rows),'sender_activity_readback_mismatch');
  return true;
 }
