@@ -3,9 +3,14 @@ import {pathToFileURL} from 'node:url';
 const book='1vMU-I1u4JkgjpZyFH45AYL8QH5KNsEpNlgVvJncuHM8';
 const tab='sender-reply-waiting';
 const sheetId=206122223;
+const contactTab='sender-last-contact';
+const contactSheetId=206122224;
 const header=['照合時刻（JST）','対応候補','未返信確認済み','判定保留'];
 const listHeader=['会員ID','最も早い未返信送信日時（JST）','未返信を確認した相手の数','判定','BOX','MKT相手ID'];
+const contactHeader=['集計時刻（JST）','今日未送信','BOX別人数'];
+const contactColumns=['会員ID','最終送信日時（JST）','相手ID','BOX区分'];
 const selectedColumns='properties(sheetId,title,gridProperties(rowCount,columnCount))';
+const shardCount=127;
 const pageSize=350;
 const matchSeconds=10;
 
@@ -54,31 +59,47 @@ async function readCohort(read,range){
  const chunks=Array.from({length:26},(_,index)=>'SUBSTRING(c.candidate_ids,'+(index*40+1)+',40) AS part'+index);
  const rows=await read(
   "SELECT c.shard,c.seven_days,c.three_days,c.two_days,c.one_day,"+chunks.join(',')+" FROM ("+
-  "SELECT MOD(s.uid,61) AS shard,COUNT(*) AS seven_days,SUM(s.last_sent>='"+three+"') AS three_days,"+
+  "SELECT MOD(s.uid,"+shardCount+") AS shard,COUNT(*) AS seven_days,SUM(s.last_sent>='"+three+"') AS three_days,"+
   "SUM(s.last_sent>='"+yesterday+"') AS two_days,SUM(s.last_sent>='"+today+"') AS one_day,"+
-  "COALESCE(GROUP_CONCAT(IF(s.last_sent<'"+yesterday+"',LPAD(HEX(s.uid),8,'0'),NULL) ORDER BY s.uid SEPARATOR ''),'') AS candidate_ids "+
+  "COALESCE(GROUP_CONCAT(IF(s.last_sent<'"+today+"',CONCAT(IF(s.last_sent<'"+yesterday+"','Y','N'),LPAD(HEX(s.uid),8,'0')),NULL) "+
+  "ORDER BY s.uid SEPARATOR ''),'') AS candidate_ids "+
   "FROM (SELECT m.SOUSHINN_UID AS uid,MAX(m.SOUSHINN_DATE) AS last_sent FROM digicafe.mail_data m FORCE INDEX (SOUSHINN_DATE) "+
   "STRAIGHT_JOIN digicafe.user_data u ON u.uid=m.SOUSHINN_UID AND u.sex=0 "+
   "WHERE m.SOUSHINN_DATE>='"+from+"' AND m.SOUSHINN_DATE<='"+observed+"' GROUP BY m.SOUSHINN_UID) s "+
-  "GROUP BY 1) c ORDER BY c.shard LIMIT 61",'shard');
- const counts=[0,0,0,0],ids=new Set(),seen=new Set();
+  "GROUP BY 1) c ORDER BY c.shard LIMIT "+shardCount,'shard');
+ const counts=[0,0,0,0],ids=new Set(),idleIds=new Set(),seen=new Set();
  for(const [shard,...columns] of rows){
   const bucket=count(shard);
-  requireValue(bucket<61&&!seen.has(bucket)&&columns.length===4+chunks.length,'invalid_sender_shard');
+  requireValue(bucket<shardCount&&!seen.has(bucket)&&columns.length===4+chunks.length,'invalid_sender_shard');
   seen.add(bucket);
   const values=columns.slice(0,4).map(count);
   requireValue(values.every((n,i)=>i===0||values[i-1]>=n),'invalid_sender_counts');
   for(const [i,value] of values.entries())counts[i]+=value;
   const packed=columns.slice(4).join('');
-  requireValue(/^[A-F0-9]*$/.test(packed)&&packed.length===8*(values[0]-values[2]),'sender_cohort_incomplete');
-  for(const token of packed.match(/.{8}/g)??[]){
-   const uid=String(parseInt(token,16));
-   requireValue(id(uid)&&Number(uid)%61===bucket&&!ids.has(uid),'invalid_candidate_id');
-   ids.add(uid);
+  requireValue(/^(?:[YN][A-F0-9]{8})*$/.test(packed)&&packed.length===9*(values[0]-values[3]),'sender_cohort_incomplete');
+  for(const token of packed.match(/.{9}/g)??[]){
+   const uid=String(parseInt(token.slice(1),16));
+   requireValue(id(uid)&&Number(uid)%shardCount===bucket&&!idleIds.has(uid),'invalid_candidate_id');
+   idleIds.add(uid);
+   if(token[0]==='Y')ids.add(uid);
   }
  }
  requireValue(ids.size===counts[0]-counts[2],'sender_cohort_count_mismatch');
- return {counts,ids};
+ requireValue(idleIds.size===counts[0]-counts[3],'idle_sender_count_mismatch');
+ return {counts,ids,idleIds};
+}
+
+function readLastContacts(mail,ids,range){
+ return readBatches(mail,[...ids],120,batch=>{
+  const users=batch.map(uid=>"SELECT "+uid+" AS member_uid").join(' UNION ALL ');
+  return "SELECT c.member_uid,COALESCE(NULLIF(m.JUSHINN_UID,0),'') AS peer_uid,DATE_FORMAT(m.SOUSHINN_DATE,'%Y-%m-%d %H:%i:%s') AS last_sent,"+
+   "CASE WHEN u.frm='uf_mkt' THEN 'mkt' WHEN u.uid IS NULL THEN 'unclassified' ELSE 'other' END AS peer_kind "+
+   "FROM ("+users+") c LEFT JOIN digicafe.mail_data m ON m.MAIL_NO=("+
+   "SELECT x.MAIL_NO FROM digicafe.mail_data x FORCE INDEX (SOUSHINN_UID_2) WHERE x.SOUSHINN_UID=c.member_uid "+
+   "AND x.SOUSHINN_DATE>='"+range.from+"' AND x.SOUSHINN_DATE<'"+range.today+"' "+
+   "ORDER BY x.SOUSHINN_DATE DESC,x.MAIL_NO DESC LIMIT 1) "+
+   "LEFT JOIN digicafe.user_data u ON u.uid=m.JUSHINN_UID ORDER BY c.member_uid";
+ },'peer_uid');
 }
 
 function readMktPairs(mail,ids,range){
@@ -134,7 +155,15 @@ export async function collectSenderActivity(mail,ops,observed){
  requireValue(typeof observed==='string'&&stamp(observed)&&Number.isFinite(seconds(observed))&&clock(seconds(observed))===observed,'invalid_observed_time');
  const day=observed.slice(0,10),today=inDays(day,0),yesterday=inDays(day,-1);
  const range={from:inDays(day,-6),three:inDays(day,-2),yesterday,today,observed};
- const {counts,ids}=await readCohort(mail,range);
+ const {counts,ids,idleIds}=await readCohort(mail,range);
+ const contacts=await readLastContacts(mail,idleIds,range);
+ const seenContacts=new Set();
+ for(const [member,peer,sent,kind] of contacts){
+  requireValue(idleIds.has(member)&&!seenContacts.has(member)&&(id(peer)||peer===''&&kind==='unclassified')&&
+   stamp(sent)&&sent>=range.from&&sent<today&&['mkt','other','unclassified'].includes(kind),'invalid_last_contact');
+  seenContacts.add(member);
+ }
+ requireValue(seenContacts.size===idleIds.size,'last_contact_count_mismatch');
  const pairs=await readMktPairs(mail,ids,range);
  const pairDates=new Map();
  for(const [member,peer,sent] of pairs){
@@ -160,7 +189,7 @@ export async function collectSenderActivity(mail,ops,observed){
   waiting.push({peer,sent,status});
   waitingByMember.set(member,waiting);
  }
- const peers=new Set();
+ const peers=new Set(contacts.filter(row=>row[3]==='mkt').map(row=>row[1]));
  const waiting=[...waitingByMember].map(([member,list])=>{
   const first=list.sort((a,b)=>a.sent.localeCompare(b.sent)||Number(a.peer)-Number(b.peer))[0];
   peers.add(first.peer);
@@ -173,10 +202,13 @@ export async function collectSenderActivity(mail,ops,observed){
  const boxes=new Map();
  for(const [peer,box] of boxRows){
   requireValue(peers.has(peer)&&!boxes.has(peer),'invalid_box_result');
-  boxes.set(peer,/^[A-S]$/.test(box)?box:'BOX不明');
+  if(/^[A-S]$/.test(box))boxes.set(peer,box);
  }
  waiting.sort((a,b)=>a.first.sent.localeCompare(b.first.sent)||Number(a.member)-Number(b.member));
- return {observed,counts,candidates:ids.size,pending:pending.size,rows:waiting.map(({member,first,peerCount})=>
+ const lastContacts=contacts.map(([member,peer,sent,kind])=>[member,sent,peer,
+  kind==='mkt'?boxes.get(peer)??'unknown':kind]);
+ lastContacts.sort((a,b)=>a[3].localeCompare(b[3],'en')||b[1].localeCompare(a[1])||Number(a[0])-Number(b[0]));
+ return {observed,counts,candidates:ids.size,pending:pending.size,lastContacts,rows:waiting.map(({member,first,peerCount})=>
   [member,first.sent,peerCount,first.status==='no_mail'?'返信なし':'同報のみ',boxes.get(first.peer)??'BOX不明',first.peer])};
 }
 
@@ -200,19 +232,42 @@ async function saveSnapshot(sheets,report){
  requireValue(stamp(old?.[0])&&Number.isSafeInteger(old[2])&&old[2]>=0&&old[2]+4<=sheet.gridProperties.rowCount,'unexpected_previous_snapshot');
  if(old[0]>=report.observed)return false;
  const rows=[header,[report.observed,report.candidates,report.rows.length,report.pending],
-  ['sender-activity-v1',...report.counts],listHeader,...report.rows];
+  ['sender-activity-v2',...report.counts],listHeader,...report.rows];
  const endRow=Math.max(rows.length,old[2]+4);
  const requests=[];
  if(width<listHeader.length)requests.push({appendDimension:{sheetId,dimension:'COLUMNS',length:listHeader.length-width}});
  if(endRow>sheet.gridProperties.rowCount)requests.push({appendDimension:{sheetId,dimension:'ROWS',length:endRow-sheet.gridProperties.rowCount}});
  requests.push({updateCells:{range:{sheetId,startRowIndex:0,endRowIndex:endRow,startColumnIndex:0,endColumnIndex:listHeader.length},fields:'userEnteredValue',
-  rows:rows.map(row=>({values:row.map(v=>({userEnteredValue:typeof v==='number'?{numberValue:v}:{stringValue:v}}))}))}});
- // Both counts and the private list change in one atomic batch.
+  rows:rows.map(sheetRow)}});
+ const contactSheet=meta.data.sheets?.find(entry=>entry.properties?.sheetId===contactSheetId||entry.properties?.title===contactTab)?.properties;
+ const tabPrefix="'"+contactTab+"'!";
+ const buckets=new Map();
+ for(const row of report.lastContacts)buckets.set(row[3],(buckets.get(row[3])??0)+1);
+ const contactRows=[contactHeader,[report.observed,report.lastContacts.length,JSON.stringify([...buckets])],
+  contactColumns,...report.lastContacts];
+ let contactEnd=contactRows.length;
+ if(contactSheet){
+  requireValue(contactSheet.title===contactTab&&contactSheet.sheetId===contactSheetId&&contactSheet.gridProperties?.columnCount===4,'unexpected_contact_sheet');
+  const previousContact=(await sheets.spreadsheets.values.get({spreadsheetId:book,range:tabPrefix+'A1:D3',valueRenderOption:'UNFORMATTED_VALUE'})).data.values;
+  requireValue(contactHeader.every((label,i)=>previousContact?.[0]?.[i]===label)&&
+   contactColumns.every((label,i)=>previousContact?.[2]?.[i]===label)&&
+   Number.isSafeInteger(previousContact?.[1]?.[1])&&previousContact[1][1]>=0&&
+   previousContact[1][1]+3<=contactSheet.gridProperties.rowCount,'unexpected_previous_contact_snapshot');
+  contactEnd=Math.max(contactEnd,previousContact[1][1]+3);
+  if(contactEnd>contactSheet.gridProperties.rowCount)requests.push({appendDimension:{sheetId:contactSheetId,dimension:'ROWS',length:contactEnd-contactSheet.gridProperties.rowCount}});
+ }else{
+  requests.push({addSheet:{properties:{sheetId:contactSheetId,title:contactTab,gridProperties:{rowCount:contactEnd,columnCount:4,frozenRowCount:3}}}});
+ }
+ requests.push({updateCells:{range:{sheetId:contactSheetId,startRowIndex:0,endRowIndex:contactEnd,startColumnIndex:0,endColumnIndex:4},
+  fields:'userEnteredValue',rows:contactRows.map(sheetRow)}});
+ // Publish the counts and both private lists in the same atomic update.
  await sheets.spreadsheets.batchUpdate({spreadsheetId:book,requestBody:{requests}});
- const check=await sheets.spreadsheets.values.get({spreadsheetId:book,range:prefix+'A1:F'+endRow,valueRenderOption:'UNFORMATTED_VALUE'});
- requireValue(JSON.stringify(check.data.values)===JSON.stringify(rows),'sender_activity_readback_mismatch');
+ const check=await sheets.spreadsheets.values.batchGet({spreadsheetId:book,ranges:[prefix+'A1:F'+endRow,tabPrefix+'A1:D'+contactEnd],valueRenderOption:'UNFORMATTED_VALUE'});
+ requireValue(JSON.stringify(check.data.valueRanges?.map(range=>range.values))===JSON.stringify([rows,contactRows]),'sender_activity_readback_mismatch');
  return true;
 }
+
+const sheetRow=row=>({values:row.map(value=>({userEnteredValue:typeof value==='number'?{numberValue:value}:{stringValue:value}}))});
 
 async function main(){
  const [{google},{openReader}]=await Promise.all([import('googleapis'),import('./daily-reply-within-24h.mjs')]);
@@ -228,7 +283,7 @@ async function main(){
   saved=await saveSnapshot(google.sheets({version:'v4',auth}),report);
  }
  console.log(JSON.stringify({observed,counts:report.counts,candidates:report.candidates,confirmed:report.rows.length,
-  pending:report.pending,unknownBox:report.rows.filter(row=>row[4]==='BOX不明').length,saved}));
+  pending:report.pending,unknownBox:report.rows.filter(row=>row[4]==='BOX不明').length,lastContacts:report.lastContacts.length,saved}));
 }
 
 if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url)

@@ -252,6 +252,13 @@ jobs:
             $env:Path = (Join-Path $env:ProgramFiles 'GitHub CLI') + ';' + $env:Path
           }
           gh workflow run payment-points-sync.yml --repo $env:GITHUB_REPOSITORY --ref main --field "timestamp=$env:PAYMENT_TIMESTAMP" --field "probe=$env:PAYMENT_PROBE"
+      - name: Dispatch sender activity and contact lists
+        if: ${{ !cancelled() && steps.snapshot.outputs.snapshot_timestamp != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run sender-activity.yml --repo $env:GITHUB_REPOSITORY --ref main
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   member-login:
     needs: snapshot
     if: ${{ !cancelled() && (inputs.member_login_only || needs.snapshot.outputs.snapshot_timestamp != '') }}

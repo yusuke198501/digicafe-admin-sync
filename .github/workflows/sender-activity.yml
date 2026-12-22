@@ -1,7 +1,5 @@
 name: DC 期間別の送信ユーザー数
 on:
-  schedule:
-    - cron: '20,50 * * * *'
   workflow_dispatch:
     inputs:
       validate_only:

@@ -8,12 +8,20 @@ test('counts distinct male senders and keeps only confirmed MKT waiting pairs',a
  const at='2026-12-22 10:00:27';
  const fixtures={
   shard:packedRows([
-   ['1','1','1','0','0','00000001'],
-   ['2','1','0','0','0','00000002'],
-   ['3','1','0','0','0','00000003'],
-   ['4','1','0','0','0','00000004'],
+   ['1','1','1','0','0','Y00000001'],
+   ['2','1','0','0','0','Y00000002'],
+   ['3','1','0','0','0','Y00000003'],
+   ['4','1','0','0','0','Y00000004'],
    ['5','1','1','1','1',''],
+   ['6','1','1','1','0','N00000006'],
   ]),
+  peer_uid:[
+   ['1','43','2026-12-19 10:00:00','mkt'],
+   ['2','41','2026-12-18 10:00:00','mkt'],
+   ['3','42','2026-12-18 10:00:00','mkt'],
+   ['4','60','2026-12-18 10:00:00','other'],
+   ['6','70','2026-12-21 10:00:00','unclassified'],
+  ],
   member_uid:[
    ['1','41','2026-12-18 10:00:00'],
    ['1','43','2026-12-19 10:00:00'],
@@ -43,14 +51,17 @@ test('counts distinct male senders and keeps only confirmed MKT waiting pairs',a
   return fixtures[marker];
  };
  const report=await collectSenderActivity(mail,ops,at);
- assert.deepEqual(report.counts,[5,2,1,1]);
+ assert.deepEqual(report.counts,[6,3,2,1]);
  assert.equal(report.candidates,4);
  assert.equal(report.pending,1);
  assert.deepEqual(report.rows,[['1','2026-12-18 10:00:00',2,'返信なし','A','41']]);
+ assert.equal(report.lastContacts.length,5);
+ assert.deepEqual(report.lastContacts.find(row=>row[0]==='2'),['2','2026-12-18 10:00:00','41','A']);
+ assert.deepEqual(report.lastContacts.find(row=>row[0]==='6'),['6','2026-12-21 10:00:00','70','unclassified']);
 });
 
 test('rejects a truncated candidate list',async()=>{
- const mail=async()=>packedRows([['1','2','0','0','0','00000001']]);
+ const mail=async()=>packedRows([['1','2','0','0','0','Y00000001']]);
  const ops=async()=>{throw Error('unexpected_operations_query');};
  await assert.rejects(collectSenderActivity(mail,ops,'2026-12-22 10:00:27'),{message:'sender_cohort_incomplete'});
 });
