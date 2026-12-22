@@ -8,7 +8,7 @@ const contactSheetId=206122224;
 const header=['照合時刻（JST）','対応候補','未返信確認済み','判定保留'];
 const listHeader=['会員ID','最も早い未返信送信日時（JST）','未返信を確認した相手の数','判定','BOX','MKT相手ID'];
 const contactHeader=['集計時刻（JST）','今日未送信','BOX別人数'];
-const contactColumns=['会員ID','最終送信日時（JST）','相手ID','BOX区分'];
+const contactColumns=['会員ID','最終送信日時（JST）','相手ID','BOX区分','最終ログイン日時（JST）'];
 const selectedColumns='properties(sheetId,title,gridProperties(rowCount,columnCount))';
 const shardCount=127;
 const pageSize=350;
@@ -93,12 +93,15 @@ function readLastContacts(mail,ids,range){
  return readBatches(mail,[...ids],120,batch=>{
   const users=batch.map(uid=>"SELECT "+uid+" AS member_uid").join(' UNION ALL ');
   return "SELECT c.member_uid,COALESCE(NULLIF(m.JUSHINN_UID,0),'') AS peer_uid,DATE_FORMAT(m.SOUSHINN_DATE,'%Y-%m-%d %H:%i:%s') AS last_sent,"+
-   "CASE WHEN u.frm='uf_mkt' THEN 'mkt' WHEN u.uid IS NULL THEN 'unclassified' ELSE 'other' END AS peer_kind "+
+   "CASE WHEN u.frm='uf_mkt' THEN 'mkt' WHEN u.uid IS NULL THEN 'unclassified' ELSE 'other' END AS peer_kind,"+
+   "CASE WHEN YEAR(sender.lastlogin)>0 AND MONTH(sender.lastlogin)>0 AND DAYOFMONTH(sender.lastlogin)>0 "+
+   "THEN DATE_FORMAT(sender.lastlogin,'%Y-%m-%d %H:%i:%s') ELSE '—' END AS last_login "+
    "FROM ("+users+") c LEFT JOIN digicafe.mail_data m ON m.MAIL_NO=("+
    "SELECT x.MAIL_NO FROM digicafe.mail_data x FORCE INDEX (SOUSHINN_UID_2) WHERE x.SOUSHINN_UID=c.member_uid "+
    "AND x.SOUSHINN_DATE>='"+range.from+"' AND x.SOUSHINN_DATE<'"+range.today+"' "+
    "ORDER BY x.SOUSHINN_DATE DESC,x.MAIL_NO DESC LIMIT 1) "+
-   "LEFT JOIN digicafe.user_data u ON u.uid=m.JUSHINN_UID ORDER BY c.member_uid";
+   "LEFT JOIN digicafe.user_data u ON u.uid=m.JUSHINN_UID "+
+   "LEFT JOIN digicafe.user_data sender ON sender.uid=c.member_uid ORDER BY c.member_uid";
  },'peer_uid');
 }
 
@@ -158,9 +161,10 @@ export async function collectSenderActivity(mail,ops,observed){
  const {counts,ids,idleIds}=await readCohort(mail,range);
  const contacts=await readLastContacts(mail,idleIds,range);
  const seenContacts=new Set();
- for(const [member,peer,sent,kind] of contacts){
+ for(const [member,peer,sent,kind,lastLogin] of contacts){
   requireValue(idleIds.has(member)&&!seenContacts.has(member)&&(id(peer)||peer===''&&kind==='unclassified')&&
    stamp(sent)&&sent>=range.from&&sent<today&&['mkt','other','unclassified'].includes(kind),'invalid_last_contact');
+  requireValue(lastLogin==='—'||stamp(lastLogin)&&Number.isFinite(seconds(lastLogin))&&clock(seconds(lastLogin))===lastLogin,'invalid_last_login');
   seenContacts.add(member);
  }
  requireValue(seenContacts.size===idleIds.size,'last_contact_count_mismatch');
@@ -205,8 +209,8 @@ export async function collectSenderActivity(mail,ops,observed){
   if(/^[A-S]$/.test(box))boxes.set(peer,box);
  }
  waiting.sort((a,b)=>a.first.sent.localeCompare(b.first.sent)||Number(a.member)-Number(b.member));
- const lastContacts=contacts.map(([member,peer,sent,kind])=>[member,sent,peer,
-  kind==='mkt'?boxes.get(peer)??'unknown':kind]);
+ const lastContacts=contacts.map(([member,peer,sent,kind,lastLogin])=>[member,sent,peer,
+  kind==='mkt'?boxes.get(peer)??'unknown':kind,lastLogin]);
  lastContacts.sort((a,b)=>a[3].localeCompare(b[3],'en')||b[1].localeCompare(a[1])||Number(a[0])-Number(b[0]));
  return {observed,counts,candidates:ids.size,pending:pending.size,lastContacts,rows:waiting.map(({member,first,peerCount})=>
   [member,first.sent,peerCount,first.status==='no_mail'?'返信なし':'同報のみ',boxes.get(first.peer)??'BOX不明',first.peer])};
@@ -247,22 +251,25 @@ async function saveSnapshot(sheets,report){
   contactColumns,...report.lastContacts];
  let contactEnd=contactRows.length;
  if(contactSheet){
-  requireValue(contactSheet.title===contactTab&&contactSheet.sheetId===contactSheetId&&contactSheet.gridProperties?.columnCount===4,'unexpected_contact_sheet');
-  const previousContact=(await sheets.spreadsheets.values.get({spreadsheetId:book,range:tabPrefix+'A1:D3',valueRenderOption:'UNFORMATTED_VALUE'})).data.values;
+  const contactWidth=contactSheet.gridProperties?.columnCount;
+  requireValue(contactSheet.title===contactTab&&contactSheet.sheetId===contactSheetId&&
+   (contactWidth===4||contactWidth===contactColumns.length),'unexpected_contact_sheet');
+  const previousContact=(await sheets.spreadsheets.values.get({spreadsheetId:book,range:tabPrefix+(contactWidth===4?'A1:D3':'A1:E3'),valueRenderOption:'UNFORMATTED_VALUE'})).data.values;
   requireValue(contactHeader.every((label,i)=>previousContact?.[0]?.[i]===label)&&
-   contactColumns.every((label,i)=>previousContact?.[2]?.[i]===label)&&
+   contactColumns.slice(0,contactWidth).every((label,i)=>previousContact?.[2]?.[i]===label)&&
    Number.isSafeInteger(previousContact?.[1]?.[1])&&previousContact[1][1]>=0&&
    previousContact[1][1]+3<=contactSheet.gridProperties.rowCount,'unexpected_previous_contact_snapshot');
   contactEnd=Math.max(contactEnd,previousContact[1][1]+3);
+  if(contactWidth<contactColumns.length)requests.push({appendDimension:{sheetId:contactSheetId,dimension:'COLUMNS',length:contactColumns.length-contactWidth}});
   if(contactEnd>contactSheet.gridProperties.rowCount)requests.push({appendDimension:{sheetId:contactSheetId,dimension:'ROWS',length:contactEnd-contactSheet.gridProperties.rowCount}});
  }else{
-  requests.push({addSheet:{properties:{sheetId:contactSheetId,title:contactTab,gridProperties:{rowCount:contactEnd,columnCount:4,frozenRowCount:3}}}});
+  requests.push({addSheet:{properties:{sheetId:contactSheetId,title:contactTab,gridProperties:{rowCount:contactEnd,columnCount:contactColumns.length,frozenRowCount:3}}}});
  }
- requests.push({updateCells:{range:{sheetId:contactSheetId,startRowIndex:0,endRowIndex:contactEnd,startColumnIndex:0,endColumnIndex:4},
+ requests.push({updateCells:{range:{sheetId:contactSheetId,startRowIndex:0,endRowIndex:contactEnd,startColumnIndex:0,endColumnIndex:contactColumns.length},
   fields:'userEnteredValue',rows:contactRows.map(sheetRow)}});
  // Publish the counts and both private lists in the same atomic update.
  await sheets.spreadsheets.batchUpdate({spreadsheetId:book,requestBody:{requests}});
- const check=await sheets.spreadsheets.values.batchGet({spreadsheetId:book,ranges:[prefix+'A1:F'+endRow,tabPrefix+'A1:D'+contactEnd],valueRenderOption:'UNFORMATTED_VALUE'});
+ const check=await sheets.spreadsheets.values.batchGet({spreadsheetId:book,ranges:[prefix+'A1:F'+endRow,tabPrefix+'A1:E'+contactEnd],valueRenderOption:'UNFORMATTED_VALUE'});
  requireValue(JSON.stringify(check.data.valueRanges?.map(range=>range.values))===JSON.stringify([rows,contactRows]),'sender_activity_readback_mismatch');
  return true;
 }
@@ -283,7 +290,8 @@ async function main(){
   saved=await saveSnapshot(google.sheets({version:'v4',auth}),report);
  }
  console.log(JSON.stringify({observed,counts:report.counts,candidates:report.candidates,confirmed:report.rows.length,
-  pending:report.pending,unknownBox:report.rows.filter(row=>row[4]==='BOX不明').length,lastContacts:report.lastContacts.length,saved}));
+  pending:report.pending,unknownBox:report.rows.filter(row=>row[4]==='BOX不明').length,lastContacts:report.lastContacts.length,
+  lastLoginAvailable:report.lastContacts.filter(row=>row[4]!=='—').length,saved}));
 }
 
 if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url)
