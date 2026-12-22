@@ -1,0 +1,38 @@
+name: DC 期間別の送信ユーザー数
+on:
+  schedule:
+    - cron: '20,50 * * * *'
+  workflow_dispatch:
+    inputs:
+      validate_only:
+        description: 元データの照合のみ実行して集計表に保存しない
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: dc-sender-activity
+  cancel-in-progress: false
+jobs:
+  collect:
+    runs-on: [self-hosted, Windows, X64, UF-0049]
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - run: npm ci --omit=dev
+      - name: 送信ユーザー数とMKTの未返信を集計
+        shell: powershell
+        env:
+          DC_SEND_LOG_MYSQL_USER: ${{ secrets.DC_SEND_LOG_MYSQL_USER }}
+          DC_SEND_LOG_MYSQL_PASSWORD: ${{ secrets.DC_SEND_LOG_MYSQL_PASSWORD }}
+          DC_MAIL_DETAIL_MYSQL_USER: ${{ secrets.DC_MAIL_DETAIL_MYSQL_USER }}
+          DC_MAIL_DETAIL_MYSQL_PASSWORD: ${{ secrets.DC_MAIL_DETAIL_MYSQL_PASSWORD }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          VALIDATE_ONLY: ${{ inputs.validate_only }}
+        run: node scripts/sender-activity.mjs

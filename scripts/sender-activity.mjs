@@ -1,0 +1,233 @@
+import {pathToFileURL} from 'node:url';
+
+const book='1vMU-I1u4JkgjpZyFH45AYL8QH5KNsEpNlgVvJncuHM8';
+const tab='sender-reply-waiting';
+const sheetId=206122223;
+const header=['照合時刻（JST）','対応候補','未返信確認済み','判定保留'];
+const listHeader=['会員ID','最も早い未返信送信日時（JST）','未返信を確認した相手の数','判定','BOX'];
+const selectedColumns='properties(sheetId,title,gridProperties(rowCount,columnCount))';
+const pageSize=350;
+const matchSeconds=10;
+
+const id=value=>typeof value==='string'&&/^[1-9]\d{0,9}$/.test(value);
+const stamp=value=>typeof value==='string'&&/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(value);
+const seconds=value=>Date.parse(value.replace(' ','T')+'Z')/1000;
+const clock=value=>new Date(value*1000).toISOString().slice(0,19).replace('T',' ');
+const inDays=(day,offset)=>clock(seconds(day+' 00:00:00')+offset*86400);
+const pairKey=(member,peer)=>member+'/'+peer;
+const requireValue=(condition,error)=>{if(!condition)throw Error(error);};
+
+function count(value){
+ requireValue(/^\d+$/.test(value)&&Number.isSafeInteger(Number(value)),'invalid_count');
+ return Number(value);
+}
+
+function byPair(rows){
+ const result=new Map();
+ for(const row of rows){
+  const key=pairKey(row[0],row[1]);
+  const group=result.get(key)??[];
+  group.push(row);
+  result.set(key,group);
+ }
+ return result;
+}
+
+// The existing phpMyAdmin reader returns at most 400 rows per request.
+// An explicit cap lets us split and retry instead of interpreting truncation as missing activity.
+async function readBatches(read,items,batchSize,sql,marker){
+ const result=[];
+ async function readBatch(batch){
+  const rows=await read(sql(batch)+' LIMIT '+pageSize,marker);
+  if(rows.length<pageSize){result.push(...rows);return;}
+  requireValue(batch.length>1,'sender_activity_single_item_limit');
+  const middle=Math.floor(batch.length/2);
+  await readBatch(batch.slice(0,middle));
+  await readBatch(batch.slice(middle));
+ }
+ for(let i=0;i<items.length;i+=batchSize)await readBatch(items.slice(i,i+batchSize));
+ return result;
+}
+
+async function readCohort(read,range){
+ const {from,three,yesterday,today,observed}=range;
+ const chunks=Array.from({length:26},(_,index)=>'SUBSTRING(c.candidate_ids,'+(index*40+1)+',40) AS part'+index);
+ const rows=await read(
+  "SELECT c.shard,c.seven_days,c.three_days,c.two_days,c.one_day,"+chunks.join(',')+" FROM ("+
+  "SELECT MOD(s.uid,61) AS shard,COUNT(*) AS seven_days,SUM(s.last_sent>='"+three+"') AS three_days,"+
+  "SUM(s.last_sent>='"+yesterday+"') AS two_days,SUM(s.last_sent>='"+today+"') AS one_day,"+
+  "COALESCE(GROUP_CONCAT(IF(s.last_sent<'"+yesterday+"',LPAD(HEX(s.uid),8,'0'),NULL) ORDER BY s.uid SEPARATOR ''),'') AS candidate_ids "+
+  "FROM (SELECT m.SOUSHINN_UID AS uid,MAX(m.SOUSHINN_DATE) AS last_sent FROM digicafe.mail_data m FORCE INDEX (SOUSHINN_DATE) "+
+  "STRAIGHT_JOIN digicafe.user_data u ON u.uid=m.SOUSHINN_UID AND u.sex=0 "+
+  "WHERE m.SOUSHINN_DATE>='"+from+"' AND m.SOUSHINN_DATE<='"+observed+"' GROUP BY m.SOUSHINN_UID) s "+
+  "GROUP BY 1) c ORDER BY c.shard LIMIT 61",'shard');
+ const counts=[0,0,0,0],ids=new Set(),seen=new Set();
+ for(const [shard,...columns] of rows){
+  const bucket=count(shard);
+  requireValue(bucket<61&&!seen.has(bucket)&&columns.length===4+chunks.length,'invalid_sender_shard');
+  seen.add(bucket);
+  const values=columns.slice(0,4).map(count);
+  requireValue(values.every((n,i)=>i===0||values[i-1]>=n),'invalid_sender_counts');
+  for(const [i,value] of values.entries())counts[i]+=value;
+  const packed=columns.slice(4).join('');
+  requireValue(/^[A-F0-9]*$/.test(packed)&&packed.length===8*(values[0]-values[2]),'sender_cohort_incomplete');
+  for(const token of packed.match(/.{8}/g)??[]){
+   const uid=String(parseInt(token,16));
+   requireValue(id(uid)&&Number(uid)%61===bucket&&!ids.has(uid),'invalid_candidate_id');
+   ids.add(uid);
+  }
+ }
+ requireValue(ids.size===counts[0]-counts[2],'sender_cohort_count_mismatch');
+ return {counts,ids};
+}
+
+function readMktPairs(mail,ids,range){
+ return readBatches(mail,[...ids],120,batch=>
+  "SELECT m.SOUSHINN_UID AS member_uid,m.JUSHINN_UID AS character_uid,"+
+  "DATE_FORMAT(MAX(m.SOUSHINN_DATE),'%Y-%m-%d %H:%i:%s') AS last_sent "+
+  "FROM digicafe.mail_data m FORCE INDEX (SOUSHINN_UID_2) STRAIGHT_JOIN digicafe.user_data u "+
+  "ON u.uid=m.JUSHINN_UID AND u.frm='uf_mkt' WHERE m.SOUSHINN_UID IN ("+batch.join(',')+") "+
+  "AND m.SOUSHINN_DATE>='"+range.from+"' AND m.SOUSHINN_DATE<'"+range.yesterday+"' "+
+  "GROUP BY m.SOUSHINN_UID,m.JUSHINN_UID ORDER BY 1,2",'member_uid');
+}
+
+function readInbound(mail,pairs,observed){
+ return readBatches(mail,pairs,90,batch=>{
+  const select=batch.map(([member,peer,sent])=>
+   "SELECT "+member+" AS member_uid,"+peer+" AS character_uid,'"+sent+"' AS sent_at").join(' UNION ALL ');
+  return "SELECT p.member_uid,p.character_uid,m.MAIL_NO AS mail_no,DATE_FORMAT(m.SOUSHINN_DATE,'%Y-%m-%d %H:%i:%s') AS received_at "+
+   "FROM ("+select+") p STRAIGHT_JOIN digicafe.mail_data m FORCE INDEX (SOUSHINN_UID_2) "+
+   "ON m.SOUSHINN_UID=p.character_uid AND m.JUSHINN_UID=p.member_uid AND m.SOUSHINN_DATE>=p.sent_at "+
+   "AND m.SOUSHINN_DATE<='"+observed+"' ORDER BY 1,2,4,3";
+ },'mail_no');
+}
+
+function readActions(ops,inbound){
+ const groups=[...byPair(inbound).values()];
+ return readBatches(ops,groups,90,batch=>{
+  const pairs=batch.map(([[member,peer]])=>"('"+member+"','"+peer+"')").join(',');
+  const times=batch.flatMap(group=>group.map(row=>row[3])).sort();
+  const start=clock(seconds(times[0])-matchSeconds),end=clock(seconds(times.at(-1))+matchSeconds);
+  return "SELECT l.param2 AS member_uid,l.param1 AS character_uid,l.id AS action_id,"+
+   "DATE_FORMAT(l.created_at,'%Y-%m-%d %H:%i:%s') AS action_at,l.send_source "+
+   "FROM digicafe.log_staff_action l FORCE INDEX (idx_lsa_action_created_at) WHERE l.action='send_message' "+
+   "AND l.created_at>='"+start+"' AND l.created_at<='"+end+"' AND (l.param2,l.param1) IN ("+pairs+") ORDER BY 1,2,4,3";
+ },'action_id');
+}
+
+function replyStatus(messages,actions){
+ if(!messages?.length)return 'no_mail';
+ const assigned=new Set();
+ let unresolved=false;
+ for(const [,,,at] of messages){
+  const nearby=(actions??[]).filter(row=>Math.abs(seconds(at)-seconds(row[3]))<=matchSeconds);
+  // A manual action is conclusive only when no other send kind could match this mail.
+  if(nearby.length&&nearby.every(row=>row[4]==='message'))return 'replied';
+  const unmatched=nearby.filter(row=>!assigned.has(row[2])).sort((a,b)=>Math.abs(seconds(at)-seconds(a[3]))-Math.abs(seconds(at)-seconds(b[3])));
+  if(!unmatched.length||nearby.some(row=>row[4]!=='list')){unresolved=true;continue;}
+  assigned.add(unmatched[0][2]);
+ }
+ return unresolved?'pending':'broadcast_only';
+}
+
+export async function collectSenderActivity(mail,ops,observed){
+ requireValue(typeof observed==='string'&&stamp(observed)&&Number.isFinite(seconds(observed))&&clock(seconds(observed))===observed,'invalid_observed_time');
+ const day=observed.slice(0,10),today=inDays(day,0),yesterday=inDays(day,-1);
+ const range={from:inDays(day,-6),three:inDays(day,-2),yesterday,today,observed};
+ const {counts,ids}=await readCohort(mail,range);
+ const pairs=await readMktPairs(mail,ids,range);
+ const pairDates=new Map();
+ for(const [member,peer,sent] of pairs){
+  const key=pairKey(member,peer);
+  requireValue(ids.has(member)&&id(peer)&&stamp(sent)&&sent>=range.from&&sent<yesterday&&!pairDates.has(key),'invalid_mkt_pair');
+  pairDates.set(key,sent);
+ }
+ const inbound=await readInbound(mail,pairs,observed);
+ for(const [member,peer,no,at] of inbound){
+  const sent=pairDates.get(pairKey(member,peer));
+  requireValue(sent&&id(no)&&stamp(at)&&at>=sent&&at<=observed,'invalid_inbound_mail');
+ }
+ const actions=await readActions(ops,inbound);
+ const messagesByPair=byPair(inbound),actionsByPair=byPair(actions);
+ for(const [member,peer,no,at] of actions)
+  requireValue(messagesByPair.has(pairKey(member,peer))&&id(no)&&stamp(at),'invalid_send_action');
+ const waitingByMember=new Map(), pending=new Set();
+ for(const [member,peer,sent] of pairs){
+  const key=pairKey(member,peer),status=replyStatus(messagesByPair.get(key),actionsByPair.get(key));
+  if(status==='pending'){pending.add(member);continue;}
+  if(status==='replied')continue;
+  const waiting=waitingByMember.get(member)??[];
+  waiting.push({peer,sent,status});
+  waitingByMember.set(member,waiting);
+ }
+ const peers=new Set();
+ const waiting=[...waitingByMember].map(([member,list])=>{
+  const first=list.sort((a,b)=>a.sent.localeCompare(b.sent)||Number(a.peer)-Number(b.peer))[0];
+  peers.add(first.peer);
+  pending.delete(member);
+  return {member,first,peerCount:list.length};
+ });
+ const boxRows=await readBatches(ops,[...peers],150,batch=>
+  "SELECT uid AS character_uid,COALESCE(NULLIF(TRIM(group_name),''),'BOX不明') AS box_name "+
+  "FROM digicafe.user_data WHERE uid IN ("+batch.join(',')+") ORDER BY uid",'character_uid');
+ const boxes=new Map();
+ for(const [peer,box] of boxRows){
+  requireValue(peers.has(peer)&&!boxes.has(peer),'invalid_box_result');
+  boxes.set(peer,/^[A-S]$/.test(box)?box:'BOX不明');
+ }
+ waiting.sort((a,b)=>a.first.sent.localeCompare(b.first.sent)||Number(a.member)-Number(b.member));
+ return {observed,counts,candidates:ids.size,pending:pending.size,rows:waiting.map(({member,first,peerCount})=>
+  [member,first.sent,peerCount,first.status==='no_mail'?'返信なし':'同報のみ',boxes.get(first.peer)??'BOX不明'])};
+}
+
+async function saveSnapshot(sheets,report){
+ const prefix="'"+tab+"'!";
+ const summaryRange=prefix+'A1:E4';
+ const [meta,prior]=await Promise.all([
+  sheets.spreadsheets.get({spreadsheetId:book,fields:'sheets('+selectedColumns+')'}),
+  sheets.spreadsheets.values.get({spreadsheetId:book,range:summaryRange,valueRenderOption:'UNFORMATTED_VALUE'}),
+ ]);
+ const sheet=meta.data.sheets?.find(s=>s.properties?.sheetId===sheetId)?.properties;
+ const current=prior.data.values;
+ requireValue(sheet?.title===tab&&sheet.gridProperties?.columnCount===5&&current&&
+  header.every((label,i)=>current[0]?.[i]===label)&&listHeader.every((label,i)=>current[3]?.[i]===label),'unexpected_destination_sheet');
+ const old=current[1];
+ requireValue(stamp(old?.[0])&&Number.isSafeInteger(old[2])&&old[2]>=0&&old[2]+4<=sheet.gridProperties.rowCount,'unexpected_previous_snapshot');
+ if(old[0]>=report.observed)return false;
+ const rows=[header,[report.observed,report.candidates,report.rows.length,report.pending],
+  ['sender-activity-v1',...report.counts],listHeader,...report.rows];
+ const endRow=Math.max(rows.length,old[2]+4);
+ const requests=[];
+ if(endRow>sheet.gridProperties.rowCount)requests.push({appendDimension:{sheetId,dimension:'ROWS',length:endRow-sheet.gridProperties.rowCount}});
+ requests.push({updateCells:{range:{sheetId,startRowIndex:0,endRowIndex:endRow,startColumnIndex:0,endColumnIndex:5},fields:'userEnteredValue',
+  rows:rows.map(row=>({values:row.map(v=>({userEnteredValue:typeof v==='number'?{numberValue:v}:{stringValue:v}}))}))}});
+ // Both counts and the private list change in one atomic batch.
+ await sheets.spreadsheets.batchUpdate({spreadsheetId:book,requestBody:{requests}});
+ const check=await sheets.spreadsheets.values.get({spreadsheetId:book,range:prefix+'A1:E'+endRow,valueRenderOption:'UNFORMATTED_VALUE'});
+ requireValue(JSON.stringify(check.data.values)===JSON.stringify(rows),'sender_activity_readback_mismatch');
+ return true;
+}
+
+async function main(){
+ const [{google},{openReader}]=await Promise.all([import('googleapis'),import('./daily-reply-within-24h.mjs')]);
+ const observed=clock(Math.floor(Date.now()/1000)+9*3600);
+ const [mail,ops]=await Promise.all([
+  openReader(2,process.env.DC_MAIL_DETAIL_MYSQL_USER,process.env.DC_MAIL_DETAIL_MYSQL_PASSWORD),
+  openReader(1,process.env.DC_SEND_LOG_MYSQL_USER,process.env.DC_SEND_LOG_MYSQL_PASSWORD),
+ ]);
+ const report=await collectSenderActivity(mail,ops,observed);
+ let saved=false;
+ if(process.env.VALIDATE_ONLY!=='true'){
+  const auth=new google.auth.GoogleAuth({credentials:JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON??''),scopes:['https://www.googleapis.com/auth/spreadsheets']});
+  saved=await saveSnapshot(google.sheets({version:'v4',auth}),report);
+ }
+ console.log(JSON.stringify({observed,counts:report.counts,candidates:report.candidates,confirmed:report.rows.length,
+  pending:report.pending,unknownBox:report.rows.filter(row=>row[4]==='BOX不明').length,saved}));
+}
+
+if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url)
+ main().catch(error=>{
+  const message=error instanceof Error&&/^[a-z0-9_]+$/i.test(error.message)?error.message:'request_failed';
+  console.error('sender_activity_failed: '+message);
+  process.exitCode=1;
+ });
