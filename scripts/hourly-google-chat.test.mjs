@@ -64,12 +64,14 @@ test('restricts webhook destinations and uses the same request ID for a retried 
   const value = 'https://chat.googleapis.com/v1/spaces/sample/messages?key=example&token=example';
   assert.throws(() => webhookUrl(value.replace('chat.googleapis.com', 'example.com'), hour), /Webhook URL/);
   const requestId = at => webhookUrl(value, at).searchParams.get('requestId');
+  assert.match(requestId(hour),/^[a-f0-9]{8}-[a-f0-9]{4}-5[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
   assert.equal(requestId(hour), requestId(reportHour('2026-12-23T06:11:00Z')));
   assert.notEqual(requestId(hour), requestId(hour + 3_600_000));
 });
 
 test('categorizes Chat errors without logging secret or report values', () => {
   assert.equal(chatErrorCategory({error:{message:'Invalid request_id: value',status:'INVALID_ARGUMENT'}}),'request-id');
+  assert.equal(chatErrorCategory({error:{message:'requestId is not supported'}}),'request-id-unsupported');
   assert.equal(chatErrorCategory({error:{message:'API key not valid: secret',status:'INVALID_ARGUMENT'}}),'api-key');
   assert.equal(chatErrorCategory({message:'Invalid webhook token: secret'}),'webhook-auth');
   assert.equal(chatErrorCategory({error:{message:'secret'}}),'unknown');

@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {GOAL_SUMMARY_ID, formatProgressAlerts, goalHistoryRows, goalsForDay, isGoalCheckpoint, progressChecks} from './hourly-progress-alerts.mjs';
 
@@ -88,13 +89,24 @@ export function formatReport(hour, observations, current = [], previous = [], ch
   return [`【DC 現状進捗｜${when}時点】`, baseline, '', ...formatProgressAlerts(clock, checks), ...lines].join('\n');
 }
 
+function reportRequestId(hour) {
+  const dnsNamespace = Buffer.from('6ba7b8109dad11d180b400c04fd430c8','hex');
+  const slot = jstTimestamp(hour).slice(0, 13).replace(' ', '-');
+  // UUID v5 keeps the same retry ID for a reporting slot across workflow runs.
+  const hash = createHash('sha1').update(dnsNamespace).update(`${slot}.dc-operations-insight.dev-uf-4351.chatgpt.site`).digest();
+  hash[6] = (hash[6] & 0x0f) | 0x50;
+  hash[8] = (hash[8] & 0x3f) | 0x80;
+  return [hash.subarray(0,4),hash.subarray(4,6),hash.subarray(6,8),hash.subarray(8,10),hash.subarray(10,16)]
+    .map(part => part.toString('hex')).join('-');
+}
+
 export function webhookUrl(value, hour) {
   const url = URL.parse(value ?? '');
   if (!url || url.origin !== 'https://chat.googleapis.com' || url.username || url.password || url.hash ||
       !/^\/v1\/spaces\/[\w-]+\/messages$/.test(url.pathname) || !url.searchParams.get('key') || !url.searchParams.get('token')) {
     throw Error('Google Chat の Webhook URL を確認できません。');
   }
-  url.searchParams.set('requestId', `dc-hourly-${jstTimestamp(hour).slice(0, 13).replace(' ', '-')}`);
+  url.searchParams.set('requestId', reportRequestId(hour));
   return url;
 }
 
@@ -103,7 +115,9 @@ export function chatErrorCategory(payload) {
   const message = typeof error?.message === 'string' ? error.message : '';
   const details = Array.isArray(error?.details) ? error.details : [];
   const fields = details.flatMap(detail => Array.isArray(detail?.fieldViolations) ? detail.fieldViolations.map(item => item?.field) : []);
-  if (/request[_ .-]*id|idempoten|uuid/i.test(message) || fields.some(field => /request[_ .-]*id/i.test(String(field)))) return 'request-id';
+  if (/request[_ .-]*id|idempoten|uuid/i.test(message) || fields.some(field => /request[_ .-]*id/i.test(String(field)))) {
+    return /not (?:supported|allowed)|unsupported|unknown (?:query parameter|name)/i.test(message) ? 'request-id-unsupported' : 'request-id';
+  }
   if (/api key/i.test(message) || details.some(detail => /^API_KEY_/.test(detail?.reason ?? ''))) return 'api-key';
   if (/token|credential|authenticat/i.test(message)) return 'webhook-auth';
   if (/webhook|space/i.test(message)) return 'webhook-space';
