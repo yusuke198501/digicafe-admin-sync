@@ -8,6 +8,21 @@ import {loadMemberSendHistory,parseMemberDetails,writeMemberDetails} from './new
 const title='_新規会員_当日ログイン';
 const headers=['登録日','観測日時','広告コード別ログイン'];
 const addDay=(day,n)=>new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
+const validationFailures=new Map([
+ ['会員一覧の集計条件が一致しません。','member_list_filters'],
+ ['会員一覧の表を特定できません。','member_list_table'],
+ ['会員一覧の列が一致しません。','member_list_columns'],
+ ['会員一覧の行を確認できません。','member_list_row'],
+ ['登録日が対象範囲外です。','member_list_registration_range'],
+ ['会員一覧の件数が一致しません。','member_list_count'],
+ ['会員明細の表示項目を確認できません。','member_details_columns'],
+ ['会員明細に対応する広告コードを確認できません。','member_details_code'],
+ ['会員明細と対象人数が一致しません。','member_details_count'],
+ ['会員ID・登録日・広告コードを照合できません。','member_cohort_identity'],
+ ['会員明細の保存先を確認できません。','member_details_destination'],
+ ['取得済みの会員明細の方が新しい状態です。','member_details_newer_snapshot'],
+ ['会員明細を保存後に照合できませんでした。','member_details_readback'],
+]);
 
 async function run(){
  const started=new Date(),day=jstTimestamp(started).slice(0,10),from=addDay(day,-30);
@@ -63,6 +78,7 @@ async function run(){
 }
 
 run().catch(error=>{
- console.error('Member login collection failed:',/^[a-z_]+$/.test(error.message)?error.message:safeFetchFailure(error));
+ const reason=validationFailures.get(error.message)??(/^[a-z_]+$/.test(error.message)?error.message:safeFetchFailure(error));
+ console.error('Member login collection failed:',reason);
  process.exitCode=1;
 });
