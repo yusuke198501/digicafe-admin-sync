@@ -38,6 +38,17 @@ test('an earlier half-hour is only used to show the last successful observation'
   assert.equal(formatReport(hour, status), '【DC 現状進捗｜12/23 15:00枠】\nデータ更新待ち\n最終取得 12/23 14:30');
 });
 
+test('BOX comparison uses the prior hourly report slot, skips half-hours, and works across midnight', () => {
+  const midnight = reportHour('2026-12-23T15:10:01Z');
+  const timestamps = [
+    ['2026-12-23 23:02:10'], ['2026-12-23 23:09:15'],
+    ['2026-12-23 23:30:07'], ['2026-12-23 23:59:59'], ['2026-12-24 00:01:16'],
+  ];
+  const {previousReport} = selectObservations(timestamps, midnight, midnight + 10 * 60_000);
+  assert.equal(previousReport.stamp, '2026-12-23 23:09:15');
+  assert.equal(selectObservations(timestamps.slice(2), midnight, midnight + 10 * 60_000).previousReport, undefined);
+});
+
 test('shows gross sales, actual comparison times, zero, and missing values accurately', () => {
   const observation = selectObservations([['2026-12-22 15:01:04'], ['2026-12-23 15:00:01']], hour, now);
   const current = [], previous = [];
@@ -77,11 +88,24 @@ test('adds current BOX A/B/C/E counts, retaining zero and omitting unverified va
   [current[69], current[70], current[71], current[72]] = [27, 4, 0, ''];
   headers[34] = '別の指標';
   const text = formatReport(hour, observations, current, [], [], readBoxStatus(current, headers));
-  assert.match(text, /BOX A　177件（24時間以上 27件）/);
-  assert.match(text, /BOX B　未取得（24時間以上 4件）/);
-  assert.match(text, /BOX C　19件（24時間以上 0件）/);
-  assert.match(text, /BOX E　267件（24時間以上 未取得）$/);
+  assert.match(text, /前回の報告枠に比較データなし/);
+  assert.match(text, /BOX A　177件／24時間以上 27件/);
+  assert.match(text, /BOX B　未取得／24時間以上 4件/);
+  assert.match(text, /BOX C　19件／24時間以上 0件/);
+  assert.match(text, /BOX E　267件／24時間以上 未取得$/);
   assert.doesNotMatch(text, /BOX [HIJMQ]/);
+});
+
+test('reports both BOX differences against the previous report without changing the KPI comparison', () => {
+  const timestamps = [['2026-12-22 15:01:04'], ['2026-12-23 14:01:30'], ['2026-12-23 15:01:10']];
+  const observations = selectObservations(timestamps, hour, now);
+  const text = formatReport(hour, observations, [], [], [],
+    [{name: 'A', unread: 177, aged: 27}, {name: 'B', unread: 115, aged: 4}],
+    [{name: 'A', unread: 170, aged: 27}, {name: 'B', unread: 116, aged: null}]);
+  assert.match(text, /前日 12\/22 15:01 との比較/);
+  assert.match(text, /前回 12\/23 14:01 との比較/);
+  assert.match(text, /BOX A　177件（＋7件）／24時間以上 27件（±0件）/);
+  assert.match(text, /BOX B　115件（−1件）／24時間以上 4件（比較不可）/);
 });
 
 test('categorizes Chat errors without logging secret or report values', () => {
