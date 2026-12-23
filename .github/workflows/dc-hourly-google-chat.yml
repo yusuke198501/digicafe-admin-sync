@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '10 * * * *'
   workflow_dispatch:
+    inputs:
+      preview_hour:
+        description: 投稿せずに確認する日本時間の正時（例 2026-12-22 14:00）
+        type: string
+        default: ''
 
 permissions:
   actions: read
@@ -25,7 +30,7 @@ jobs:
         with:
           node-version: 22
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: node --test scripts/hourly-google-chat.test.mjs
+      - run: node --test scripts/hourly-google-chat.test.mjs scripts/hourly-progress-alerts.test.mjs
       - name: Resolve the report hour from the original run
         env:
           GH_TOKEN: ${{ github.token }}
@@ -37,3 +42,4 @@ jobs:
         env:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           DC_GOOGLE_CHAT_WEBHOOK_URL: ${{ secrets.DC_GOOGLE_CHAT_WEBHOOK_URL }}
+          DC_HOURLY_PREVIEW_HOUR: ${{ inputs.preview_hour }}
