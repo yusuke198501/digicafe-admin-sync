@@ -1,12 +1,15 @@
 name: DC 現状進捗 Google Chat 毎時報告
+run-name: ${{ inputs.post_hour && format('DC 進捗報告 {0}', inputs.post_hour) || 'DC 進捗報告のプレビュー' }}
 
 on:
-  schedule:
-    - cron: '10 * * * *'
   workflow_dispatch:
     inputs:
       preview_hour:
         description: 投稿せずに確認する日本時間の正時（例 2026-12-22 14:00）
+        type: string
+        default: ''
+      post_hour:
+        description: 投稿する報告枠の日本時間の正時（例 2026-12-23 13:00）
         type: string
         default: ''
 
@@ -43,3 +46,4 @@ jobs:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           DC_GOOGLE_CHAT_WEBHOOK_URL: ${{ secrets.DC_GOOGLE_CHAT_WEBHOOK_URL }}
           DC_HOURLY_PREVIEW_HOUR: ${{ inputs.preview_hour }}
+          DC_HOURLY_POST_HOUR: ${{ inputs.post_hour }}

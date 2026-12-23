@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {formatReport, reportHour, selectObservations, webhookUrl} from './hourly-google-chat.mjs';
+import {formatReport, reportHour, reportRun, selectObservations, webhookUrl} from './hourly-google-chat.mjs';
 
 const hour = reportHour('2026-12-23T06:10:03Z');
 const now = Date.parse('2026-12-23T06:12:00Z');
@@ -8,6 +8,16 @@ const now = Date.parse('2026-12-23T06:12:00Z');
 test('uses the original schedule hour across midnight in JST', () => {
   assert.equal(hour, Date.parse('2026-12-23T15:00:00+09:00'));
   assert.equal(reportHour('2026-12-23T15:10:09Z'), Date.parse('2026-12-24T00:00:00+09:00'));
+});
+
+test('requires an explicit eligible dispatch hour to post or recover a missed slot', () => {
+  const env = {GITHUB_EVENT_NAME: 'workflow_dispatch', DC_HOURLY_RUN_CREATED_AT: '2026-12-23T06:10:03Z'};
+  assert.deepEqual(reportRun(env, now), {hour, mode: 'preview'});
+  assert.deepEqual(reportRun({...env, DC_HOURLY_POST_HOUR: '2026-12-23 13:00'}, now), {
+    hour: Date.parse('2026-12-23T13:00:00+09:00'), mode: 'post',
+  });
+  assert.throws(() => reportRun({...env, DC_HOURLY_POST_HOUR: '2026-12-23 15:00', DC_HOURLY_PREVIEW_HOUR: '2026-12-23 13:00'}, now));
+  assert.throws(() => reportRun({...env, DC_HOURLY_POST_HOUR: '2026-12-23 15:00'}, hour + 5 * 60_000));
 });
 
 test('compares yesterday at the same minute before using a nearby reading from the same slot', () => {
