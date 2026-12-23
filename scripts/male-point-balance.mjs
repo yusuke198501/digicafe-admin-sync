@@ -1,4 +1,5 @@
 import * as cheerio from 'cheerio';
+import {memberListHeading} from './member-list-heading.mjs';
 
 export function parseMalePointBalance(html, date) {
   const $ = cheerio.load(html);
@@ -13,7 +14,7 @@ export function parseMalePointBalance(html, date) {
   if (count === 0) return [0,0];
   const table = $('table').filter((_, element) => $(element).find('tr').first().text().includes('保持Pt(MON)'));
   const rows = table.find('tr').toArray();
-  const headers = $(rows[0]).children('th,td').toArray().map(cell=>$(cell).text().trim());
+  const headers = $(rows[0]).children('th,td').toArray().map(cell=>memberListHeading($(cell).text()));
   const pointIndex = headers.indexOf('保持Pt(MON)');
   const idIndex = headers.indexOf('ユーザID');
   const loginIndex = headers.indexOf('ログイン日時');

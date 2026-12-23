@@ -1,6 +1,7 @@
 import * as cheerio from 'cheerio';
 import {google} from 'googleapis';
 import {pathToFileURL} from 'node:url';
+import {memberListHeading} from './member-list-heading.mjs';
 import {createPartnerReportPool,safeFetchFailure} from './partner-report-pool.js';
 import {cohortListUrl,parseCohortMembers,parseSenderHistory,senderHistoryUrl} from './user-retention.mjs';
 import {jstTimestamp} from './sync-sheet8.js';
@@ -39,7 +40,7 @@ export function parseMemberDetails(html,members,senders){
  if(!indexed.size)return [];
  const $=cheerio.load(html);
  const table=$('table').filter((_,item)=>$(item).find('tr').first().text().includes('保持Pt'));
- const labels=table.find('tr').first().children('th,td').map((_,item)=>$(item).text().trim()).get();
+ const labels=table.find('tr').first().children('th,td').map((_,item)=>memberListHeading($(item).text())).get();
  const indexes=['ユーザID','ログイン日時','最終送信','課金履歴'].map(label=>labels.indexOf(label));
  if(indexes.some(index=>index<0))throw Error('会員明細の表示項目を確認できません。');
  const details=[];

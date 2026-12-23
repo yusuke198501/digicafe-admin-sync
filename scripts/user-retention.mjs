@@ -1,6 +1,7 @@
 import * as cheerio from 'cheerio';
 import {google} from 'googleapis';
 import {pathToFileURL} from 'node:url';
+import {memberListHeading} from './member-list-heading.mjs';
 import {createPartnerReportPool,safeFetchFailure} from './partner-report-pool.js';
 import {cohortSalesUrl,jstTimestamp,maleReceiveUrl,memberQuery,parseCohortSalesReport,parseMembers,parseRegistrations,registrationUrl} from './sync-sheet8.js';
 
@@ -55,16 +56,12 @@ export function parseCohortMembers(html,from,to,verifiedOnly=false,observedDay=t
  if(count===0)return [];
  const table=$('table').filter((_,e)=>$(e).find('tr').first().text().includes('保持Pt'));
  if(table.length!==1)throw Error('会員一覧の表を特定できません。');
- const labels=table.find('tr').first().children('th,td').map((_,c)=>$(c).text().trim()).get();
+ const labels=table.find('tr').first().children('th,td').map((_,c)=>memberListHeading($(c).text())).get();
  const codeIndex=labels.indexOf('広告コード');
  const ageIndex=labels.findIndex(label=>['年齢','実年齢'].includes(label));
  const birthdayIndex=labels.indexOf('生年月日');
  const indexes=['ユーザID','登録日時','ログイン日時','最終送信'].map(label=>labels.indexOf(label));
- if(indexes.includes(-1)){
-  const candidates=labels.filter(label=>/登録|ログイン|送信|年確|年齢確認|ユーザ.*ID/.test(label)).map(label=>label.replace(/[^\p{L}\s・／()/]/gu,'?').slice(0,64));
-  console.warn('Member list heading candidates:',JSON.stringify(candidates));
-  throw Error('会員一覧の列が一致しません。');
- }
+ if(indexes.includes(-1))throw Error('会員一覧の列が一致しません。');
  const members=[],seen=new Set();
  for(const row of table.find('tr').slice(1).toArray()){
   const cells=$(row).children('td');
