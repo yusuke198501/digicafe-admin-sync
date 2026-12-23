@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { leaveUrl, parseVoluntaryLeaves, hourlyVoluntaryLeaves, leaveChartSeries } from './voluntary-leaves.js';
+import { leaveUrl, parseDepartureRows, parseVoluntaryLeaves, hourlyVoluntaryLeaves, leaveChartSeries } from './voluntary-leaves.js';
 
 const timestamp = '2026-10-21 15:00:00';
 function fixture(rows = [['1', '2026-10-21 14:00:00', '男', '自主'], ['2', '2026-10-21 12:00:00', '男', '強制']]) {
@@ -21,6 +21,13 @@ test('counts voluntary males only and never counts events after snapshot time', 
   assert.equal(parseVoluntaryLeaves(fixture(), timestamp), 1);
   assert.equal(parseVoluntaryLeaves(fixture([['1','2026-10-21 15:00:01','男','自主']]),timestamp),0);
   assert.equal(parseVoluntaryLeaves(fixture([]),timestamp),0);
+});
+test('reads the complete report for both sexes and distinguishes voluntary and forced departures',()=>{
+ const mixed=fixture([['1','2026-10-21 14:00:00','男','自主'],['2','2026-10-21 12:00:00','女','強制']])
+  .replace('value="0" checked','value="2" checked').replace('2 人</td><td>2 人</td><td>0 人','2 人</td><td>1 人</td><td>1 人');
+ assert.equal(new URL(leaveUrl('2026-10-21','2')).searchParams.get('sex'),'2');
+ assert.deepEqual(parseDepartureRows(mixed,'2026-10-21').map(row=>row.voluntary),[true,false]);
+ assert.throws(()=>parseDepartureRows(mixed.replace('<td>女</td>','<td>男</td>'),'2026-10-21'),/性別/);
 });
 test('rejects wrong filters, females, duplicate users, dates, truncation and missing pages', () => {
   const html = fixture();

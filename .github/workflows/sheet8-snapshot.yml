@@ -86,6 +86,10 @@ on:
         description: 'Refresh same-day new-member login counts and lists only'
         type: boolean
         default: false
+      departures_range:
+        description: 'Refresh only DC departures for a date or YYYY-MM-DD:YYYY-MM-DD'
+        type: string
+        default: ''
       sales_goal_forecast_check:
         description: 'Verify the sales forecast recording connection without saving a record'
         type: boolean
@@ -94,14 +98,15 @@ permissions:
   contents: read
   actions: write
 concurrency:
-  group: ${{ inputs.sales_goal_forecast_check && 'sheet8-sales-goal-check' || inputs.member_login_only && 'sheet8-member-login-retry' || 'sheet8-snapshot' }}
+  group: ${{ inputs.sales_goal_forecast_check && 'sheet8-sales-goal-check' || inputs.member_login_only && 'sheet8-member-login-retry' || inputs.departures_range != '' && 'sheet8-departure-retry' || 'sheet8-snapshot' }}
   cancel-in-progress: false
 jobs:
   snapshot:
-    if: ${{ !inputs.member_login_only && !inputs.sales_goal_forecast_check }}
+    if: ${{ !inputs.member_login_only && !inputs.sales_goal_forecast_check && inputs.departures_range == '' }}
     outputs:
       snapshot_timestamp: ${{ steps.snapshot.outputs.snapshot_timestamp }}
       sales_goal_slot: ${{ steps.sales_goal_slot.outputs.due }}
+      departures_due: ${{ steps.sales_goal_slot.outputs.departures_due }}
     runs-on: [self-hosted, Windows, X64, UF-0049]
     defaults:
       run:
@@ -221,8 +226,12 @@ jobs:
         env:
           SNAPSHOT_AT: ${{ steps.snapshot.outputs.snapshot_timestamp }}
         run: |
-          if ($env:SNAPSHOT_AT -match ' (?:15:(?:0[0-9]|1[0-4])|18:(?:3[0-9]|4[0-4])|21:(?:0[0-9]|1[0-4])):[0-5][0-9]$') {
+          $salesGoalDue = $env:SNAPSHOT_AT -match ' (?:15:(?:0[0-9]|1[0-4])|18:(?:3[0-9]|4[0-4])|21:(?:0[0-9]|1[0-4])):[0-5][0-9]$'
+          if ($salesGoalDue) {
             'due=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          }
+          if (!$salesGoalDue -and $env:SNAPSHOT_AT -match ' (?:[0-2][0-9]:[01][0-9]:[0-5][0-9]|23:59:59)$') {
+            'departures_due=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           }
       - name: Save forecast formula backup
         if: ${{ inputs.forecast_setup && always() }}
@@ -294,6 +303,30 @@ jobs:
           DC_MEMBER_DETAILS_SPREADSHEET_ID: '1vMU-I1u4JkgjpZyFH45AYL8QH5KNsEpNlgVvJncuHM8'
           SPREADSHEET_ID: '1gsDZpoK1WZ4iZN4F8AqCdRw2EJotpixposi8KgIy4gU'
         run: node scripts/new-member-login.mjs
+  member-departures:
+    needs: snapshot
+    if: ${{ !cancelled() && (inputs.departures_range != '' || needs.snapshot.outputs.departures_due == 'true') }}
+    runs-on: [self-hosted, Windows, X64, UF-0049]
+    timeout-minutes: 18
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm ci --omit=dev
+      - name: Refresh departure counts and paid history
+        env:
+          DEPARTURE_RANGE: ${{ inputs.departures_range }}
+          DEPARTURE_SNAPSHOT: ${{ needs.snapshot.outputs.snapshot_timestamp }}
+          ADMIN_DIGICAFE_USERNAME: ${{ secrets.ADMIN_DIGICAFE_USERNAME }}
+          ADMIN_DIGICAFE_PASSWORD: ${{ secrets.ADMIN_DIGICAFE_PASSWORD }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          DC_MEMBER_DETAILS_SPREADSHEET_ID: '1vMU-I1u4JkgjpZyFH45AYL8QH5KNsEpNlgVvJncuHM8'
+        run: node scripts/member-departures.mjs
   sales-goal-forecast:
     needs: snapshot
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (inputs.sales_goal_forecast_check || needs.snapshot.outputs.sales_goal_slot == 'true') }}

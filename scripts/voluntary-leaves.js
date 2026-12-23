@@ -2,20 +2,21 @@ import axios from 'axios';
 import * as cheerio from 'cheerio';
 
 export const LEAVE_CACHE_SHEET = '_退会毎時キャッシュ';
-export function leaveUrl(date) {
+export function leaveUrl(date,sex='0') {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || new Date(`${date}T00:00:00Z`).toISOString().slice(0, 10) !== date) throw new Error('退会検索の日付が不正です。');
+  if(!['0','2'].includes(sex))throw Error('退会検索の性別が不正です。');
   const url = new URL('http://log.digicafe.jp:8081/admin/data/user/leave');
-  url.search = new URLSearchParams({ start: date, end: date, sex: '0', created_at_start: date, created_at_end: date, code: '', frm: '', sum: '集計' });
+  url.search = new URLSearchParams({ start: date, end: date, sex, created_at_start: date, created_at_end: date, code: '', frm: '', sum: '集計' });
   return url.href; // No is_create: registration date must not restrict departures.
 }
 
-export function parseMaleDepartureRows(html, date) {
+export function parseDepartureRows(html,date,sex='2') {
   const $ = cheerio.load(html);
   const compact = (s) => String(s).replace(/\s/g, '');
   const form = $('input[name="start"]').closest('form');
   if (form.length !== 1 || form.find('input[name="start"]').val() !== date
     || form.find('input[name="end"]').val() !== date
-    || form.find('input[name="sex"][value="0"]:checked').length !== 1
+    || form.find(`input[name="sex"][value="${sex}"]:checked`).length !== 1
     || form.find('input[name="is_create"]:checked').length
     || form.find('[name="code"]').val() || form.find('[name="frm"]').val()) throw new Error('男性退会の検索条件が一致しません。');
   const tables = $('table').toArray();
@@ -23,7 +24,7 @@ export function parseMaleDepartureRows(html, date) {
   const totals = summary && $(summary).find('tr').eq(1).children('td,th').toArray().map((c) => compact($(c).text()).replace(/人$/, '').replaceAll(',', ''));
   if (!totals || totals.length !== 5 || totals.some((v) => !/^\d+$/.test(v))) throw new Error('退会者総数が確認できません。');
   const [total, males, females] = totals.map(Number);
-  if (males !== total || females !== 0) throw new Error('男性のみの退会表ではありません。');
+  if(males+females!==total||(sex==='0'&&females!==0))throw Error('退会者総数と性別の集計が一致しません。');
   const table = tables.find((t) => $(t).find('tr').first().children('td,th').toArray().some((c) => compact($(c).text()) === '自or強'));
   if (!table) throw new Error('自主・強制の退会明細がありません。');
   const rows = $(table).find('tr').toArray().map((r) => $(r).children('td,th').toArray().map((c) => $(c).text().trim()));
@@ -33,16 +34,24 @@ export function parseMaleDepartureRows(html, date) {
   if (rows.length !== total) throw new Error('退会明細と総数が一致しません。省略・ページ分割の可能性があります。');
   const registrationColumn=header.findIndex(label=>label==='登録日'||label==='登録日時');
   const ids = new Set();
-  return rows.map(row=>{
+  let observedMales=0;
+  const members=rows.map(row=>{
     const [idCol, dateCol, sexCol, typeCol] = indexes;
     const id = row[idCol]?.match(/^\d+/)?.[0], leftAt = row[dateCol];
-    if (!id || ids.has(id) || row[sexCol] !== '男' || !['自主', '強制'].includes(row[typeCol])
+    if (!id || ids.has(id) || !['男','女'].includes(row[sexCol]) || !['自主', '強制'].includes(row[typeCol])
       || !/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(leftAt) || leftAt.slice(0, 10) !== date) throw new Error('退会明細の日時・性別・重複を確認できません。');
     ids.add(id);
+    if(row[sexCol]==='男')observedMales++;
     const registered=row[registrationColumn]?.match(/^(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})(?:日|\b)/);
     const registrationDate=registered?`${registered[1]}-${registered[2].padStart(2,'0')}-${registered[3].padStart(2,'0')}`:null;
     return {id,leftAt,registrationDate,voluntary:row[typeCol]==='自主'};
   });
+  if(observedMales!==males)throw Error('退会明細と性別の集計が一致しません。');
+  return members;
+}
+
+export function parseMaleDepartureRows(html,date){
+ return parseDepartureRows(html,date,'0');
 }
 
 export function parseVoluntaryLeaves(html,timestamp){
