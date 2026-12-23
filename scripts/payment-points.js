@@ -165,6 +165,15 @@ export async function fetchLatestDepositDates(ids,day,username,password){
  return fetchMemberPayments(ids,day,username,password,parseLatestDepositDate);
 }
 
+export async function fetchMemberPaymentHistory(ids,day,username,password){
+ return fetchMemberPayments(ids,day,username,password,(html,id,latest)=>{
+  const entries=parseMemberDepositEntries(html,id,latest);
+  // A confirmed positive payment establishes a history even when older pages exist.
+  if(entries.some(entry=>entry.amount>0))return true;
+  return entries.length===0?false:null;
+ });
+}
+
 export async function fetchDepositFrequency(targets,observed,username,password){
  return fetchMemberPayments([...targets.keys()],observed.slice(0,10),username,password,(html,id,day)=>{
   const {registered,total}=targets.get(id);
