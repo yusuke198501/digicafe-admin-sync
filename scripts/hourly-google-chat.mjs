@@ -5,6 +5,7 @@ const HOUR = 3_600_000;
 const MINUTE = 60_000;
 const DAY = 24 * HOUR;
 const SCHEDULE_MINUTE = 10;
+const REPORT_HOURS = [0, 9, 12, 15, 18, 21];
 const OBSERVATION_DRIFT_MINUTES = 4;
 const SHEET = "'シート8'!";
 const SPREADSHEET_ID = '1gsDZpoK1WZ4iZN4F8AqCdRw2EJotpixposi8KgIy4gU';
@@ -39,18 +40,40 @@ export function reportHour(runCreatedAt) {
   return Math.floor((start - SCHEDULE_MINUTE * MINUTE) / HOUR) * HOUR;
 }
 
+const jstHour = hour => Number(jstTimestamp(hour).slice(11, 13));
+const reportClock = hour => jstTimestamp(hour).slice(11, 16);
+export const isRegularReport = hour => REPORT_HOURS.includes(jstHour(hour));
+const isAlertOnly = hour => !isRegularReport(hour) && isGoalCheckpoint(reportClock(hour));
+
+function previousRegularHour(hour) {
+  const clock = jstHour(hour);
+  const previous = REPORT_HOURS.findLast(value => value < clock) ?? REPORT_HOURS.at(-1) - 24;
+  return hour - (clock - previous) * HOUR;
+}
+
+function boxObservation(observations, hour) {
+  // The day-end KPI row has no BOX stock. Use the last live reading from the closing hour.
+  if (jstHour(hour) === 0) return observations.find(({at}) => at >= hour - HOUR && at < hour - 1_000);
+  const end = hour + (SCHEDULE_MINUTE + 1) * MINUTE;
+  return observations.find(({at}) => at >= hour && at < end);
+}
+
 export function selectObservations(index, hour, now) {
   const cutoff = Math.min(now, hour + (SCHEDULE_MINUTE + 1) * MINUTE - 1);
   const observations = index.flatMap(([stamp], i) => {
     const at = parseTimestamp(stamp);
     return at <= cutoff ? [{stamp, at, row: i + 2}] : [];
   }).sort((a, b) => b.at - a.at || b.row - a.row);
+  const previousReport = boxObservation(observations, previousRegularHour(hour));
+  if (jstHour(hour) === 0) {
+    const current = observations.find(({at}) => at === hour - 1_000);
+    const previous = observations.find(({at}) => at === hour - DAY - 1_000);
+    return {current, previous, last: observations.find(({at}) => at < hour),
+      boxCurrent: boxObservation(observations, hour), previousReport};
+  }
   const last = observations[0];
   if (!last || last.at < hour) return {last};
 
-  const previousHourStart = hour - HOUR;
-  const previousHourEnd = previousHourStart + (SCHEDULE_MINUTE + 1) * MINUTE;
-  const previousReport = observations.find(({at}) => at >= previousHourStart && at < previousHourEnd);
   const previousHour = hour - DAY;
   const currentMinute = Math.floor(last.at / MINUTE);
   const previousMinute = currentMinute - DAY / MINUTE;
@@ -67,7 +90,7 @@ export function selectObservations(index, hour, now) {
       .sort((a, b) => Math.abs(a - previousMinute) - Math.abs(b - previousMinute) || a - b);
     previous = slots.map(minute => byClock.get(minute)).find(Boolean);
   }
-  return {current: last, previous, previousReport};
+  return {current: last, previous, boxCurrent: last, previousReport};
 }
 
 const count = value => Number.isSafeInteger(value) && value >= 0;
@@ -93,12 +116,22 @@ export function readBoxStatus(row, headers) {
 }
 
 export function formatReport(hour, observations, current = [], previous = [], checks = [], boxes = readBoxStatus([], []), previousBoxes = []) {
+  const closing = jstHour(hour) === 0;
+  const alerts = formatProgressAlerts(reportClock(hour), checks);
+  if (isAlertOnly(hour)) {
+    if (!observations.current || !alerts.length) return null;
+    return [`【DC 進捗アラート｜${displayTime(observations.current.stamp)}時点】`, ...alerts].join('\n').trimEnd();
+  }
   if (!observations.current) {
     const updated = observations.last ? `\n最終取得 ${displayTime(observations.last.stamp)}` : '';
+    if (closing) return '【DC 前日の結果】\n締めデータ更新待ち' + updated;
     return `【DC 現状進捗｜${displayTime(jstTimestamp(hour))}枠】\nデータ更新待ち${updated}`;
   }
   const when = displayTime(observations.current.stamp);
-  const baseline = observations.previous ? `前日 ${displayTime(observations.previous.stamp)} との比較` : '前日同時刻の比較データなし';
+  const title = closing ? `【DC 前日の結果｜${when.slice(0, 5)} 締め】` : `【DC 現状進捗｜${when}時点】`;
+  const baseline = closing
+    ? observations.previous ? `${displayTime(observations.previous.stamp).slice(0, 5)} 締めとの比較` : '比較する日の締めデータなし'
+    : observations.previous ? `前日 ${displayTime(observations.previous.stamp)} との比較` : '前日同時刻の比較データなし';
   const lines = metrics.map(({column, label, unit}) => {
     const value = current[column];
     const prior = previous[column];
@@ -111,7 +144,8 @@ export function formatReport(hour, observations, current = [], previous = [], ch
     const rate = prior === 0 ? '—' : signed(delta, (Math.abs(delta) / prior * 100).toFixed(1)) + '%';
     return `${actual}（${amount}／${rate}）`;
   });
-  const clock = jstTimestamp(hour).slice(11, 16);
+  const boxWhen = observations.boxCurrent && observations.boxCurrent.at !== observations.current.at
+    ? [`BOX取得 ${displayTime(observations.boxCurrent.stamp)} 時点`] : [];
   const boxComparison = observations.previousReport
     ? `前回 ${displayTime(observations.previousReport.stamp)} との比較`
     : '前回の報告枠に比較データなし';
@@ -121,8 +155,8 @@ export function formatReport(hour, observations, current = [], previous = [], ch
     const prior = priorBoxes.get(name);
     return `BOX ${name}　${boxCountWithDifference(unread, prior?.unread, compare)}／24時間以上 ${boxCountWithDifference(aged, prior?.aged, compare)}`;
   });
-  return [`【DC 現状進捗｜${when}時点】`, baseline, '', ...formatProgressAlerts(clock, checks), ...lines,
-    '', '【BOX状況｜未返信の目安（管理画面の未読）】', boxComparison, ...boxLines].join('\n');
+  return [title, baseline, '', ...alerts, ...lines,
+    '', '【BOX状況｜未返信の目安（管理画面の未読）】', ...boxWhen, boxComparison, ...boxLines].join('\n');
 }
 
 export function webhookUrl(value) {
@@ -171,7 +205,7 @@ async function readGoalAlerts(sheets, index, hourStamp, current) {
   return progressChecks(current, goals, history);
 }
 
-async function readSheet(hour, now, sending) {
+async function readSheet(hour, now, strictGoals) {
   const {google} = await import('googleapis');
   const credentials = JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON);
   const auth = new google.auth.GoogleAuth({credentials, scopes: ['https://www.googleapis.com/auth/spreadsheets.readonly']});
@@ -181,13 +215,14 @@ async function readSheet(hour, now, sending) {
   const observations = selectObservations(index, hour, now);
   if (!observations.current) return {observations};
 
-  const targets = [observations.current, observations.previous, observations.previousReport].filter(Boolean);
+  const targets = [...new Set([observations.current, observations.previous, observations.boxCurrent, observations.previousReport].filter(Boolean))];
   const ranges = [SHEET + 'A1:CY1', ...targets.map(({row}) => `${SHEET}A${row}:CY${row}`)];
   const readings = await sheets.batchGet({spreadsheetId: SPREADSHEET_ID, ranges, valueRenderOption: 'UNFORMATTED_VALUE'});
   const [headers, ...snapshots] = readings.data.valueRanges.map(range => range.values?.[0]);
   const byRow = new Map(targets.map(({row}, i) => [row, snapshots[i]]));
   const current = byRow.get(observations.current.row);
   const previous = byRow.get(observations.previous?.row);
+  const boxCurrent = byRow.get(observations.boxCurrent?.row);
   const previousReport = byRow.get(observations.previousReport?.row);
   if (headers?.[0] !== '日時' || metrics.some(({column, header}) => headers[column] !== header)) {
     throw Error('シート8の指標の列を確認できません。');
@@ -196,7 +231,7 @@ async function readSheet(hour, now, sending) {
     observations,
     current: ensureSnapshot(current, observations.current),
     previous: observations.previous ? ensureSnapshot(previous, observations.previous) : undefined,
-    boxes: readBoxStatus(current, headers),
+    boxes: boxCurrent && boxCurrent[0] === observations.boxCurrent?.stamp ? readBoxStatus(boxCurrent, headers) : readBoxStatus([], []),
     previousBoxes: previousReport && previousReport[0] === observations.previousReport?.stamp
       ? readBoxStatus(previousReport, headers) : [],
   };
@@ -206,7 +241,7 @@ async function readSheet(hour, now, sending) {
   try {
     return {...data, checks: await readGoalAlerts(sheets, index, hourStamp, data.current)};
   } catch {
-    if (!sending) throw Error('時点目標の読み取りまたは照合に失敗しました。');
+    if (strictGoals) throw Error('時点目標の読み取りまたは照合に失敗しました。');
     console.warn('::warning::時点目標を読み取れなかったため、通常の進捗のみ投稿します。');
     return data;
   }
@@ -221,6 +256,9 @@ export function reportRun(env, now) {
   const requested = postHour || previewHour;
   const hour = requested ? parseTimestamp(requested + ':00') : reportHour(env.DC_HOURLY_RUN_CREATED_AT ?? new Date(now).toISOString());
   if (!Number.isFinite(hour) || hour % HOUR !== 0 || hour > now) throw Error('確認する時刻に過去の正時を指定してください。');
+  if ((scheduled || postHour) && !isRegularReport(hour) && !isGoalCheckpoint(reportClock(hour))) {
+    throw Error('定時報告・進捗アラートの対象時刻ではありません。');
+  }
   if (postHour && now < hour + SCHEDULE_MINUTE * MINUTE) throw Error('報告枠の毎時10分より前には投稿できません。');
   if (scheduled && now >= hour + HOUR + SCHEDULE_MINUTE * MINUTE) throw Error('次の報告時刻を過ぎたため、古い報告は送信しません。');
   return {hour,mode:scheduled?'scheduled':postHour?'post':'preview'};
@@ -230,24 +268,29 @@ async function main() {
   const now = Date.now();
   const {hour, mode} = reportRun(process.env, now);
   const sending = mode !== 'preview';
-  const url = webhookUrl(process.env.DC_GOOGLE_CHAT_WEBHOOK_URL);
+  const alertOnly = isAlertOnly(hour);
 
-  const {observations, current, previous, checks = [], boxes = [], previousBoxes = []} = await readSheet(hour, now, sending)
+  const {observations, current, previous, checks = [], boxes = [], previousBoxes = []} = await readSheet(hour, now, alertOnly || !sending)
     .catch(() => { throw Error('シート8またはDC集計「総合」の読み取りと照合に失敗しました。'); });
   const text = formatReport(hour, observations, current, previous, checks, boxes, previousBoxes);
   const priorBoxes = new Map(previousBoxes.map(box => [box.name, box]));
-  console.log(JSON.stringify({mode, hour: jstTimestamp(hour),
+  console.log(JSON.stringify({mode, hour: jstTimestamp(hour), alertOnly,
     observation: observations.current?.stamp ?? null, comparison: observations.previous?.stamp ?? null,
     metricsRead: metrics.filter(({column}) => count(current?.[column])).length,
     metricsCompared: metrics.filter(({column}) => count(current?.[column]) && count(previous?.[column])).length,
     boxUnreadRead: boxes.filter(({unread}) => count(unread)).length,
     boxAgedUnreadRead: boxes.filter(({aged}) => count(aged)).length,
+    boxObservation: observations.boxCurrent?.stamp ?? null,
     boxComparison: observations.previousReport?.stamp ?? null,
     boxUnreadCompared: boxes.filter(({name, unread}) => count(unread) && count(priorBoxes.get(name)?.unread)).length,
     boxAgedUnreadCompared: boxes.filter(({name, aged}) => count(aged) && count(priorBoxes.get(name)?.aged)).length,
     goalsChecked: checks.length, goalsAlerted: checks.filter(check => check.alert).length,
     historyDays: checks.map(check => check.days)}));
   if (!sending) return;
+  if (!observations.current && jstHour(hour) === 0) throw Error('前日の締めデータがそろっていません。');
+  if (!observations.current && alertOnly) throw Error('進捗アラート判定用のデータがそろっていません。');
+  if (!text) { console.log('進捗アラートの対象項目はありません。'); return; }
+  const url = webhookUrl(process.env.DC_GOOGLE_CHAT_WEBHOOK_URL);
 
   // The webhook URL, response body, and report text are intentionally excluded from public Actions logs.
   const result = await fetch(url, {method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
