@@ -10,18 +10,17 @@ test('uses the original schedule hour across midnight in JST', () => {
   assert.equal(reportHour('2026-12-23T15:10:09Z'), Date.parse('2026-12-24T00:00:00+09:00'));
 });
 
-test('requires an explicit eligible dispatch hour to post or recover a missed slot', () => {
+test('posts only eligible dispatch hours while allowing historical previews', () => {
   const env = {GITHUB_EVENT_NAME: 'workflow_dispatch', DC_HOURLY_RUN_CREATED_AT: '2026-12-23T06:10:03Z'};
   assert.deepEqual(reportRun(env, now), {hour, mode: 'preview'});
-  assert.deepEqual(reportRun({...env, DC_HOURLY_POST_HOUR: '2026-12-23 12:00'}, now), {
-    hour: Date.parse('2026-12-23T12:00:00+09:00'), mode: 'post',
-  });
   assert.deepEqual(reportRun({...env, DC_HOURLY_POST_HOUR: '2026-12-23 14:00'}, now), {
     hour: Date.parse('2026-12-23T14:00:00+09:00'), mode: 'post',
   });
+  assert.throws(() => reportRun({...env, DC_HOURLY_POST_HOUR: '2026-12-23 00:00'}, now), /対象時刻ではありません/);
   assert.throws(() => reportRun({...env, DC_HOURLY_POST_HOUR: '2026-12-23 06:00'}, now), /対象時刻ではありません/);
-  assert.throws(() => reportRun({...env, DC_HOURLY_POST_HOUR: '2026-12-23 15:00', DC_HOURLY_PREVIEW_HOUR: '2026-12-23 12:00'}, now));
-  assert.throws(() => reportRun({...env, DC_HOURLY_POST_HOUR: '2026-12-23 15:00'}, hour + 5 * 60_000));
+  assert.throws(() => reportRun({...env, DC_HOURLY_POST_HOUR: '2026-12-23 14:00', DC_HOURLY_PREVIEW_HOUR: '2026-12-23 12:00'}, now));
+  const early = Date.parse('2026-12-23T14:05:00+09:00');
+  assert.throws(() => reportRun({...env, DC_HOURLY_POST_HOUR: '2026-12-23 14:00'}, early), /毎時10分より前/);
 });
 
 test('compares yesterday at the same minute before using a nearby reading from the same slot', () => {
@@ -42,29 +41,29 @@ test('an earlier half-hour is only used to show the last successful observation'
   assert.equal(formatReport(hour, status), '【DC 現状進捗｜12/23 15:00枠】\nデータ更新待ち\n最終取得 12/23 14:30');
 });
 
-test('only six regular reports are enabled in JST', () => {
+test('only the three goal checkpoints post in JST', () => {
   const first = Date.parse('2026-12-23T00:00:00+09:00');
   const regular = Array.from({length:24},(_,h)=>h).filter(h=>isRegularReport(first+h*3600000));
-  assert.deepEqual(regular, [0, 9, 12, 15, 18, 21]);
+  assert.deepEqual(regular, [9, 14, 17]);
 });
 
-test('midnight uses exact closing results, live closing-hour BOX values, and the 21:00 BOX baseline', () => {
+test('midnight remains available for read-only previews and BOX comparison uses the prior scheduled slot', () => {
   const midnight = reportHour('2026-12-23T15:10:01Z');
   const timestamps = [
-    ['2026-12-22 23:59:59'], ['2026-12-23 21:09:15'],
+    ['2026-12-22 23:59:59'], ['2026-12-23 17:09:15'], ['2026-12-23 21:09:15'],
     ['2026-12-23 23:30:07'], ['2026-12-23 23:59:59'], ['2026-12-24 00:01:16'],
   ];
   const observations = selectObservations(timestamps, midnight, midnight + 10 * 60_000);
   assert.equal(observations.current.stamp, '2026-12-23 23:59:59');
   assert.equal(observations.previous.stamp, '2026-12-22 23:59:59');
   assert.equal(observations.boxCurrent.stamp, '2026-12-23 23:30:07');
-  assert.equal(observations.previousReport.stamp, '2026-12-23 21:09:15');
+  assert.equal(observations.previousReport.stamp, '2026-12-23 17:09:15');
   assert.match(formatReport(midnight, observations), /DC 前日の結果｜12\/23 締め/);
   assert.match(formatReport(midnight, observations), /BOX取得 12\/23 23:30 時点/);
   assert.equal(selectObservations(timestamps.filter(([stamp])=>stamp!=='2026-12-23 23:59:59'), midnight, midnight + 10 * 60_000).current, undefined);
   const morning = Date.parse('2026-12-24T09:00:00+09:00');
   const atMorning = selectObservations([...timestamps,['2026-12-24 09:01:33']], morning, morning+10*60_000);
-  assert.equal(atMorning.previousReport.stamp, '2026-12-23 23:30:07');
+  assert.equal(atMorning.previousReport.stamp, '2026-12-23 17:09:15');
 });
 
 test('shows gross sales, actual comparison times, zero, and missing values accurately', () => {
@@ -121,22 +120,21 @@ test('reports both BOX differences against the previous report without changing 
     [{name: 'A', unread: 177, aged: 27}, {name: 'B', unread: 115, aged: 4}],
     [{name: 'A', unread: 170, aged: 27}, {name: 'B', unread: 116, aged: null}]);
   assert.match(text, /前日 12\/22 15:01 との比較/);
-  assert.match(text, /前回 12\/23 12:01 との比較/);
+  assert.match(text, /前回 12\/23 14:01 との比較/);
   assert.match(text, /BOX A　177件（＋7件）／24時間以上 27件（±0件）/);
   assert.match(text, /BOX B　115件（−1件）／24時間以上 4件（比較不可）/);
 });
 
-test('the 14:00 and 17:00 checks send an alert only for metrics at or below the threshold', () => {
-  for (const clock of ['14','17']) {
+test('all three reports show goal marks even when no metric is at or below 80 percent', () => {
+  for (const clock of ['09','14','17']) {
     const checkpoint = Date.parse(`2026-12-23T${clock}:00:00+09:00`);
     const stamp = `2026-12-23 ${clock}:01:11`;
     const observations = selectObservations([[stamp]],checkpoint,checkpoint+10*60_000);
-    const check = {label:'男性新規登録', unit:'人', actual:80, target:100};
-    assert.equal(formatReport(checkpoint, observations, [], [], [{...check, alert:false}]), null);
-    const text = formatReport(checkpoint, observations, [], [], [{...check, alert:true}]);
-    assert.match(text, /DC 進捗アラート/);
-    assert.match(text, /達成率 80\.0% ／ 不足 20人/);
-    assert.doesNotMatch(text, /DC 現状進捗|BOX状況/);
+    const check = {column:12, label:'男性新規登録', unit:'人', actual:81, target:100, mark:'△'};
+    const text = formatReport(checkpoint, observations, [], [], [check]);
+    assert.match(text, /DC 現状進捗/);
+    assert.match(text, /△ 男性新規登録　81人 ／ 目標100人（81.0%）/);
+    assert.match(text, /BOX状況/);
   }
 });
 

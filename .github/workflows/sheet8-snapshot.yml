@@ -120,7 +120,7 @@ jobs:
       - name: Verify dedicated PC
         run: |
           if ($env:COMPUTERNAME -ne 'UF-0049') { throw 'This job must run on UF-0049.' }
-      - name: Start the scheduled Google Chat report or alert check
+      - name: Start the scheduled Google Chat progress report
         if: ${{ github.ref == 'refs/heads/main' && github.run_attempt == 1 }}
         continue-on-error: true
         env:
@@ -129,8 +129,7 @@ jobs:
           $now = [DateTimeOffset]::UtcNow
           if ($now.Minute -lt 10 -or $now.Minute -ge 30) { exit 0 }
           $jst = $now.ToOffset([TimeSpan]::FromHours(9))
-          # 14:00 and 17:00 are alert checks only. No routine report is posted at those times.
-          if ($jst.Hour -notin @(0, 9, 12, 14, 15, 17, 18, 21)) { exit 0 }
+          if ($jst.Hour -notin @(9, 14, 17)) { exit 0 }
           if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
             $env:Path = (Join-Path $env:ProgramFiles 'GitHub CLI') + ';' + $env:Path
           }

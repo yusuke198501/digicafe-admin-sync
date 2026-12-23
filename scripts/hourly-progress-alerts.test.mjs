@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {formatProgressAlerts, goalHistoryRows, goalsForDay, isGoalCheckpoint, progressChecks} from './hourly-progress-alerts.mjs';
+import {formatGoalProgress, goalHistoryRows, goalsForDay, isGoalCheckpoint, progressChecks} from './hourly-progress-alerts.mjs';
 
 const observation = ({sales, kpi, registrations}) => Object.assign([], {102: sales, 26: kpi, 12: registrations});
 const day = '2026-12-23';
@@ -28,20 +28,24 @@ test('reads the date-specific goals, and detects a wrong month or moved target h
   assert.throws(() => goalsForDay(grid, day), /目標列/);
 });
 
-test('scales each daily goal by its median, and alerts only at or below 80 percent', () => {
+test('scales daily goals and marks exactly 80% and exactly 100% at the correct boundaries', () => {
   const goals = Object.assign([], {1: 1000, 7: 400, 33: 100});
   const history = [
     [observation({sales: 240, kpi: 300, registrations: 7}), observation({sales: 600, kpi: 600, registrations: 20})],
     [observation({sales: 600, kpi: 100}), observation({sales: 1000, kpi: 200, registrations: 40})],
     [observation({sales: 100, kpi: 10, registrations: 0}), observation({sales: 100, kpi: 20, registrations: 0})],
   ];
-  const current = observation({sales: 480, kpi: 161, registrations: 20});
+  const current = observation({sales: 480, kpi: 161, registrations: 35});
   const checks = progressChecks(current, goals, history);
-  assert.deepEqual(checks.map(({target, days, alert}) => [target, days, alert]), [[600, 3, true], [200, 3, false], [35, 1, true]]);
-  assert.deepEqual(formatProgressAlerts('09:00', checks).slice(1), [
-    '売上（グロス）　実績 480円 ／ 目標 600円　達成率 80.0% ／ 不足 120円',
-    '男性新規登録　実績 20人 ／ 目標 35人　達成率 57.1% ／ 不足 15人', '',
+  assert.deepEqual(checks.map(({target, days, mark}) => [target, days, mark]), [[600, 3, '✕'], [200, 3, '△'], [35, 1, '◯']]);
+  assert.deepEqual(formatGoalProgress(current, checks), [
+    '✕ グロス売上　480円 ／ 目標600円（80.0%） ／ 不足120円',
+    '△ KPI（男性メッセージ送信数）　161通 ／ 目標200通（80.5%）',
+    '◯ 男性新規登録　35人 ／ 目標35人（100.0%）',
   ]);
   assert.deepEqual(progressChecks(observation({}), goals, history), []);
-  assert.deepEqual(formatProgressAlerts('09:00', checks.filter(check => !check.alert)), []);
+  assert.match(formatGoalProgress(current, [])[0], /— グロス売上　480円 ／ 目標未取得/);
+  const nearBounds = [{column:102, actual:8001, target:10000, mark:'△'}, {column:26, actual:9999, target:10000, mark:'△'}];
+  assert.match(formatGoalProgress(current, nearBounds)[0], /△ .*（80%超）/);
+  assert.match(formatGoalProgress(current, nearBounds)[1], /△ .*（100%未満）/);
 });

@@ -1,11 +1,10 @@
 import {pathToFileURL} from 'node:url';
-import {GOAL_SUMMARY_ID, formatProgressAlerts, goalHistoryRows, goalsForDay, isGoalCheckpoint, progressChecks} from './hourly-progress-alerts.mjs';
+import {GOAL_SUMMARY_ID, REPORT_HOURS, formatGoalProgress, goalHistoryRows, goalsForDay, progressChecks} from './hourly-progress-alerts.mjs';
 
 const HOUR = 3_600_000;
 const MINUTE = 60_000;
 const DAY = 24 * HOUR;
 const SCHEDULE_MINUTE = 10;
-const REPORT_HOURS = [0, 9, 12, 15, 18, 21];
 const OBSERVATION_DRIFT_MINUTES = 4;
 const SHEET = "'シート8'!";
 const SPREADSHEET_ID = '1gsDZpoK1WZ4iZN4F8AqCdRw2EJotpixposi8KgIy4gU';
@@ -41,9 +40,7 @@ export function reportHour(runCreatedAt) {
 }
 
 const jstHour = hour => Number(jstTimestamp(hour).slice(11, 13));
-const reportClock = hour => jstTimestamp(hour).slice(11, 16);
 export const isRegularReport = hour => REPORT_HOURS.includes(jstHour(hour));
-const isAlertOnly = hour => !isRegularReport(hour) && isGoalCheckpoint(reportClock(hour));
 
 function previousRegularHour(hour) {
   const clock = jstHour(hour);
@@ -117,11 +114,6 @@ export function readBoxStatus(row, headers) {
 
 export function formatReport(hour, observations, current = [], previous = [], checks = [], boxes = readBoxStatus([], []), previousBoxes = []) {
   const closing = jstHour(hour) === 0;
-  const alerts = formatProgressAlerts(reportClock(hour), checks);
-  if (isAlertOnly(hour)) {
-    if (!observations.current || !alerts.length) return null;
-    return [`【DC 進捗アラート｜${displayTime(observations.current.stamp)}時点】`, ...alerts].join('\n').trimEnd();
-  }
   if (!observations.current) {
     const updated = observations.last ? `\n最終取得 ${displayTime(observations.last.stamp)}` : '';
     if (closing) return '【DC 前日の結果】\n締めデータ更新待ち' + updated;
@@ -155,7 +147,8 @@ export function formatReport(hour, observations, current = [], previous = [], ch
     const prior = priorBoxes.get(name);
     return `BOX ${name}　${boxCountWithDifference(unread, prior?.unread, compare)}／24時間以上 ${boxCountWithDifference(aged, prior?.aged, compare)}`;
   });
-  return [title, baseline, '', ...alerts, ...lines,
+  const progress = isRegularReport(hour) ? [...formatGoalProgress(current, checks), ''] : [];
+  return [title, ...progress, baseline, '', ...lines,
     '', '【BOX状況｜未返信の目安（管理画面の未読）】', ...boxWhen, boxComparison, ...boxLines].join('\n');
 }
 
@@ -236,7 +229,7 @@ async function readSheet(hour, now, strictGoals) {
       ? readBoxStatus(previousReport, headers) : [],
   };
   const hourStamp = jstTimestamp(hour);
-  if (!isGoalCheckpoint(hourStamp.slice(11, 16))) return data;
+  if (!isRegularReport(hour)) return data;
   if (headers[26] !== '全体受信数') throw Error('シート8のKPI列を確認できません。');
   try {
     return {...data, checks: await readGoalAlerts(sheets, index, hourStamp, data.current)};
@@ -256,8 +249,8 @@ export function reportRun(env, now) {
   const requested = postHour || previewHour;
   const hour = requested ? parseTimestamp(requested + ':00') : reportHour(env.DC_HOURLY_RUN_CREATED_AT ?? new Date(now).toISOString());
   if (!Number.isFinite(hour) || hour % HOUR !== 0 || hour > now) throw Error('確認する時刻に過去の正時を指定してください。');
-  if ((scheduled || postHour) && !isRegularReport(hour) && !isGoalCheckpoint(reportClock(hour))) {
-    throw Error('定時報告・進捗アラートの対象時刻ではありません。');
+  if ((scheduled || postHour) && !isRegularReport(hour)) {
+    throw Error('定時報告の対象時刻ではありません。');
   }
   if (postHour && now < hour + SCHEDULE_MINUTE * MINUTE) throw Error('報告枠の毎時10分より前には投稿できません。');
   if (scheduled && now >= hour + HOUR + SCHEDULE_MINUTE * MINUTE) throw Error('次の報告時刻を過ぎたため、古い報告は送信しません。');
@@ -268,13 +261,12 @@ async function main() {
   const now = Date.now();
   const {hour, mode} = reportRun(process.env, now);
   const sending = mode !== 'preview';
-  const alertOnly = isAlertOnly(hour);
 
-  const {observations, current, previous, checks = [], boxes = [], previousBoxes = []} = await readSheet(hour, now, alertOnly || !sending)
+  const {observations, current, previous, checks = [], boxes = [], previousBoxes = []} = await readSheet(hour, now, !sending)
     .catch(() => { throw Error('シート8またはDC集計「総合」の読み取りと照合に失敗しました。'); });
   const text = formatReport(hour, observations, current, previous, checks, boxes, previousBoxes);
   const priorBoxes = new Map(previousBoxes.map(box => [box.name, box]));
-  console.log(JSON.stringify({mode, hour: jstTimestamp(hour), alertOnly,
+  console.log(JSON.stringify({mode, hour: jstTimestamp(hour),
     observation: observations.current?.stamp ?? null, comparison: observations.previous?.stamp ?? null,
     metricsRead: metrics.filter(({column}) => count(current?.[column])).length,
     metricsCompared: metrics.filter(({column}) => count(current?.[column]) && count(previous?.[column])).length,
@@ -284,12 +276,10 @@ async function main() {
     boxComparison: observations.previousReport?.stamp ?? null,
     boxUnreadCompared: boxes.filter(({name, unread}) => count(unread) && count(priorBoxes.get(name)?.unread)).length,
     boxAgedUnreadCompared: boxes.filter(({name, aged}) => count(aged) && count(priorBoxes.get(name)?.aged)).length,
-    goalsChecked: checks.length, goalsAlerted: checks.filter(check => check.alert).length,
+    goalsChecked: checks.length, goalMarks: checks.map(check => check.mark),
     historyDays: checks.map(check => check.days)}));
   if (!sending) return;
-  if (!observations.current && jstHour(hour) === 0) throw Error('前日の締めデータがそろっていません。');
-  if (!observations.current && alertOnly) throw Error('進捗アラート判定用のデータがそろっていません。');
-  if (!text) { console.log('進捗アラートの対象項目はありません。'); return; }
+  if (!observations.current) throw Error('定時報告に使う時刻の実績がそろっていません。');
   const url = webhookUrl(process.env.DC_GOOGLE_CHAT_WEBHOOK_URL);
 
   // The webhook URL, response body, and report text are intentionally excluded from public Actions logs.
