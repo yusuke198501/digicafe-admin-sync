@@ -1,6 +1,7 @@
 import * as cheerio from 'cheerio';
 import {google} from 'googleapis';
 import {pathToFileURL} from 'node:url';
+import {memberListHeading} from './member-list-heading.mjs';
 import {createPartnerReportPool,safeFetchFailure} from './partner-report-pool.js';
 import {cohortSalesUrl,jstTimestamp,maleReceiveUrl,memberQuery,parseCohortSalesReport,parseMembers,parseRegistrations,registrationUrl} from './sync-sheet8.js';
 
@@ -55,7 +56,7 @@ export function parseCohortMembers(html,from,to,verifiedOnly=false,observedDay=t
  if(count===0)return [];
  const table=$('table').filter((_,e)=>$(e).find('tr').first().text().includes('保持Pt'));
  if(table.length!==1)throw Error('会員一覧の表を特定できません。');
- const labels=table.find('tr').first().children('th,td').map((_,c)=>$(c).text().trim()).get();
+ const labels=table.find('tr').first().children('th,td').map((_,c)=>memberListHeading($(c).text())).get();
  const codeIndex=labels.indexOf('広告コード');
  const ageIndex=labels.findIndex(label=>['年齢','実年齢'].includes(label));
  const birthdayIndex=labels.indexOf('生年月日');

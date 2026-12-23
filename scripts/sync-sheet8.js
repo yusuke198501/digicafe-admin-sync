@@ -2,6 +2,7 @@ import {parseAccountHourlySends,recordAccountHourlySends} from './account-hourly
 import {refreshBoxActivityCharts} from './box-activity-charts.mjs';
 import {refreshHistoricalForecast} from './refresh-historical-forecast.mjs';
 import {createPartnerReportPool,safeFetchFailure} from './partner-report-pool.js';
+import {memberListHeading} from './member-list-heading.mjs';
 import {networkRetry} from './network-retry.js';
 import {BOX_UNREAD_URL} from './box-unread.js';
 import {boxSnapshotValues} from './box-snapshot.js';
@@ -188,7 +189,7 @@ export function parsePaidSenderCohorts(html,date,total,observedDate=date) {
   const table=$('table').filter((_,element)=>$(element).find('tr').first().text().includes('保持Pt'));
   if(table.length!==1)throw Error('送信会員一覧の表を特定できません。');
   const rows=table.find('tr');
-  const labels=rows.first().children('th,td').map((_,cell)=>$(cell).text().trim()).get();
+  const labels=rows.first().children('th,td').map((_,cell)=>memberListHeading($(cell).text())).get();
   const [idIndex,registrationIndex,sendIndex]=['ユーザID','登録日時','最終送信'].map(label=>labels.indexOf(label));
   if([idIndex,registrationIndex,sendIndex].includes(-1))throw Error('送信会員一覧の列が一致しません。');
   const previousMonth=new Date(Date.UTC(Number(date.slice(0,4)),Number(date.slice(5,7))-2,1)).toISOString().slice(0,7);

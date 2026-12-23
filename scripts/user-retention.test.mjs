@@ -71,6 +71,9 @@ test('reads the cohort IDs and dates for the in-memory comparison',()=>{
  const row='<tr><td>999</td><td>2026-12-07 19:00:00</td><td>2026-12-08 01:00:00</td><td>—</td><td>10</td></tr>';
  const content=`抽出件数 1件<table>${header}${row}</table>`;
  assert.deepEqual(parseCohortMembers(form+content,from,to),[{id:'999',registered:'2026-12-07',login:'2026-12-08',send:null}]);
+ const sorted=content.replace('登録日時</th>','登録日時\n <span>▼</span></th>')
+  .replace('ログイン日時</th>','ログイン日時\n <span>▲</span></th>');
+ assert.deepEqual(parseCohortMembers(form+sorted,from,to),parseCohortMembers(form+content,from,to));
  const options={includeRegistrationHour:true};
  assert.equal(parseCohortMembers(form+content,from,to,false,to,options)[0].registrationHour,19);
  assert.equal(parseCohortMembers(form+content.replace(' 19:00:00','<br>19:00:00'),from,to,false,to,options)[0].registrationHour,19);
