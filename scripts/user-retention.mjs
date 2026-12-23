@@ -60,7 +60,11 @@ export function parseCohortMembers(html,from,to,verifiedOnly=false,observedDay=t
  const ageIndex=labels.findIndex(label=>['年齢','実年齢'].includes(label));
  const birthdayIndex=labels.indexOf('生年月日');
  const indexes=['ユーザID','登録日時','ログイン日時','最終送信'].map(label=>labels.indexOf(label));
- if(indexes.includes(-1))throw Error('会員一覧の列が一致しません。');
+ if(indexes.includes(-1)){
+  const candidates=labels.filter(label=>/登録|ログイン|送信|年確|年齢確認|ユーザ.*ID/.test(label)).map(label=>label.replace(/[^\p{L}\s・／()/]/gu,'?').slice(0,64));
+  console.warn('Member list heading candidates:',JSON.stringify(candidates));
+  throw Error('会員一覧の列が一致しません。');
+ }
  const members=[],seen=new Set();
  for(const row of table.find('tr').slice(1).toArray()){
   const cells=$(row).children('td');
