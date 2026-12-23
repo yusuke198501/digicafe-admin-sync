@@ -150,19 +150,30 @@ async function readSheet(hour, now, sending) {
   }
 }
 
-async function main() {
-  const sending = process.env.GITHUB_EVENT_NAME === 'schedule';
-  const now = Date.now();
-  const preview = sending ? '' : (process.env.DC_HOURLY_PREVIEW_HOUR ?? '').trim();
-  const hour = preview ? parseTimestamp(preview + ':00') : reportHour(process.env.DC_HOURLY_RUN_CREATED_AT ?? new Date(now).toISOString());
+export function reportRun(env, now) {
+  const scheduled = env.GITHUB_EVENT_NAME === 'schedule';
+  const dispatch = env.GITHUB_EVENT_NAME === 'workflow_dispatch';
+  const postHour = dispatch ? (env.DC_HOURLY_POST_HOUR ?? '').trim() : '';
+  const previewHour = !scheduled ? (env.DC_HOURLY_PREVIEW_HOUR ?? '').trim() : '';
+  if (postHour && previewHour) throw Error('投稿枠とプレビュー枠はどちらか一方を指定してください。');
+  const requested = postHour || previewHour;
+  const hour = requested ? parseTimestamp(requested + ':00') : reportHour(env.DC_HOURLY_RUN_CREATED_AT ?? new Date(now).toISOString());
   if (!Number.isFinite(hour) || hour % HOUR !== 0 || hour > now) throw Error('確認する時刻に過去の正時を指定してください。');
+  if (postHour && now < hour + SCHEDULE_MINUTE * MINUTE) throw Error('報告枠の毎時10分より前には投稿できません。');
+  if (scheduled && now >= hour + HOUR + SCHEDULE_MINUTE * MINUTE) throw Error('次の報告時刻を過ぎたため、古い報告は送信しません。');
+  return {hour,mode:scheduled?'scheduled':postHour?'post':'preview'};
+}
+
+async function main() {
+  const now = Date.now();
+  const {hour, mode} = reportRun(process.env, now);
+  const sending = mode !== 'preview';
   const url = webhookUrl(process.env.DC_GOOGLE_CHAT_WEBHOOK_URL, hour);
-  if (sending && now >= hour + HOUR + SCHEDULE_MINUTE * MINUTE) throw Error('次の報告時刻を過ぎたため、古い報告は送信しません。');
 
   const {observations, current, previous, checks = []} = await readSheet(hour, now, sending)
     .catch(() => { throw Error('シート8またはDC集計「総合」の読み取りと照合に失敗しました。'); });
   const text = formatReport(hour, observations, current, previous, checks);
-  console.log(JSON.stringify({mode: sending ? 'scheduled' : 'preview', hour: jstTimestamp(hour),
+  console.log(JSON.stringify({mode, hour: jstTimestamp(hour),
     observation: observations.current?.stamp ?? null, comparison: observations.previous?.stamp ?? null,
     metricsRead: metrics.filter(({column}) => count(current?.[column])).length,
     metricsCompared: metrics.filter(({column}) => count(current?.[column]) && count(previous?.[column])).length,

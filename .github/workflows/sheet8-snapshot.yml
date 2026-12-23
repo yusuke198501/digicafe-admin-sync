@@ -116,6 +116,29 @@ jobs:
       - name: Verify dedicated PC
         run: |
           if ($env:COMPUTERNAME -ne 'UF-0049') { throw 'This job must run on UF-0049.' }
+      - name: Start the hourly Google Chat report
+        if: ${{ github.ref == 'refs/heads/main' && github.run_attempt == 1 }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $now = [DateTimeOffset]::UtcNow
+          if ($now.Minute -lt 10 -or $now.Minute -ge 30) { exit 0 }
+          if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
+            $env:Path = (Join-Path $env:ProgramFiles 'GitHub CLI') + ';' + $env:Path
+          }
+          $created = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID" --jq .created_at
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $started = [DateTimeOffset]::Parse($created).ToUniversalTime()
+          if ($started.Minute -notin @(10, 15, 20, 25) -or $started.ToString('yyyy-MM-dd HH') -ne $now.ToString('yyyy-MM-dd HH')) { exit 0 }
+          $hour = $started.ToOffset([TimeSpan]::FromHours(9)).ToString('yyyy-MM-dd HH:00')
+          $title = "DC 進捗報告 $hour"
+          $reportRuns = gh run list --repo $env:GITHUB_REPOSITORY --workflow dc-hourly-google-chat.yml --branch main --limit 25 --json displayTitle,status,conclusion
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sameHour = $reportRuns | ConvertFrom-Json | Where-Object { $_.displayTitle -eq $title -and ($_.status -ne 'completed' -or $_.conclusion -eq 'success') }
+          if ($sameHour) { exit 0 }
+          gh workflow run dc-hourly-google-chat.yml --repo $env:GITHUB_REPOSITORY --ref main --field "post_hour=$hour"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
