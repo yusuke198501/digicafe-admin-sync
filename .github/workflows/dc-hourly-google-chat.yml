@@ -34,6 +34,18 @@ jobs:
           node-version: 22
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: node --test scripts/hourly-google-chat.test.mjs scripts/hourly-progress-alerts.test.mjs
+      - name: Check for an already processed report
+        id: prior_report
+        if: ${{ inputs.post_hour != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          POST_HOUR: ${{ inputs.post_hour }}
+        run: |
+          runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow dc-hourly-google-chat.yml --limit 40 --json databaseId,displayTitle,conclusion)
+          if [[ $(jq -r --arg title "DC 進捗報告 $POST_HOUR" --arg self "$GITHUB_RUN_ID" 'any(.[]; (.databaseId|tostring) != $self and .displayTitle == $title and .conclusion == "success")' <<< "$runs") == true ]]; then
+            echo 'already_processed=true' >> "$GITHUB_OUTPUT"
+            echo 'The report slot already has a completed send attempt.'
+          fi
       - name: Resolve the report hour from the original run
         env:
           GH_TOKEN: ${{ github.token }}
@@ -42,6 +54,7 @@ jobs:
           test -n "$created_at"
           printf 'DC_HOURLY_RUN_CREATED_AT=%s\n' "$created_at" >> "$GITHUB_ENV"
       - run: node scripts/hourly-google-chat.mjs
+        if: ${{ steps.prior_report.outputs.already_processed != 'true' }}
         env:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           DC_GOOGLE_CHAT_WEBHOOK_URL: ${{ secrets.DC_GOOGLE_CHAT_WEBHOOK_URL }}

@@ -88,14 +88,32 @@ export function formatReport(hour, observations, current = [], previous = [], ch
   return [`【DC 現状進捗｜${when}時点】`, baseline, '', ...formatProgressAlerts(clock, checks), ...lines].join('\n');
 }
 
-export function webhookUrl(value, hour) {
+export function webhookUrl(value) {
   const url = URL.parse(value ?? '');
+  const key = url?.searchParams.get('key');
+  const token = url?.searchParams.get('token');
   if (!url || url.origin !== 'https://chat.googleapis.com' || url.username || url.password || url.hash ||
-      !/^\/v1\/spaces\/[\w-]+\/messages$/.test(url.pathname) || !url.searchParams.get('key') || !url.searchParams.get('token')) {
+      !/^\/v1\/spaces\/[\w-]+\/messages$/.test(url.pathname) || !key || !token) {
     throw Error('Google Chat の Webhook URL を確認できません。');
   }
-  url.searchParams.set('requestId', `dc-hourly-${jstTimestamp(hour).slice(0, 13).replace(' ', '-')}`);
+  url.search = new URLSearchParams({key, token}).toString();
   return url;
+}
+
+export function chatErrorCategory(payload) {
+  const error = payload?.error ?? payload;
+  const message = typeof error?.message === 'string' ? error.message : '';
+  const details = Array.isArray(error?.details) ? error.details : [];
+  const fields = details.flatMap(detail => Array.isArray(detail?.fieldViolations) ? detail.fieldViolations.map(item => item?.field) : []);
+  if (/request[_ .-]*id|idempoten|uuid/i.test(message) || fields.some(field => /request[_ .-]*id/i.test(String(field)))) {
+    return /not (?:supported|allowed)|unsupported|unknown (?:query parameter|name)/i.test(message) ? 'request-id-unsupported' : 'request-id';
+  }
+  if (/api key/i.test(message) || details.some(detail => /^API_KEY_/.test(detail?.reason ?? ''))) return 'api-key';
+  if (/token|credential|authenticat/i.test(message)) return 'webhook-auth';
+  if (/webhook|space/i.test(message)) return 'webhook-space';
+  if (/json|payload|message text/i.test(message)) return 'request-body';
+  if (['INVALID_ARGUMENT','PERMISSION_DENIED','NOT_FOUND','RESOURCE_EXHAUSTED','FAILED_PRECONDITION','UNAVAILABLE'].includes(error?.status)) return error.status;
+  return 'unknown';
 }
 
 function ensureSnapshot(row, observation) {
@@ -168,7 +186,7 @@ async function main() {
   const now = Date.now();
   const {hour, mode} = reportRun(process.env, now);
   const sending = mode !== 'preview';
-  const url = webhookUrl(process.env.DC_GOOGLE_CHAT_WEBHOOK_URL, hour);
+  const url = webhookUrl(process.env.DC_GOOGLE_CHAT_WEBHOOK_URL);
 
   const {observations, current, previous, checks = []} = await readSheet(hour, now, sending)
     .catch(() => { throw Error('シート8またはDC集計「総合」の読み取りと照合に失敗しました。'); });
@@ -184,8 +202,16 @@ async function main() {
   // The webhook URL, response body, and report text are intentionally excluded from public Actions logs.
   const result = await fetch(url, {method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
     headers: {'Content-Type': 'application/json'}, body: JSON.stringify({text})})
-    .catch(() => { throw Error('Google Chat への接続に失敗しました。'); });
-  if (!result.ok) throw Error(`Google Chat が投稿を受け付けませんでした（HTTP ${result.status}）。`);
+    .catch(() => null);
+  // An unconfirmed delivery can already be visible in Chat. Complete the run with a warning so the same slot isn't retried automatically.
+  if (!result || result.status === 408 || result.status >= 500) {
+    console.warn('::warning::Google Chatの受理を確認できません。重複を避けるため、自動再送は保留します。');
+    return;
+  }
+  if (!result.ok) {
+    const category = chatErrorCategory(await result.json().catch(() => null));
+    throw Error(`Google Chat が投稿を受け付けませんでした（HTTP ${result.status}, ${category}）。`);
+  }
   console.log('Google Chat accepted the hourly report.');
 }
 
