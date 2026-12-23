@@ -79,7 +79,7 @@ async function run(){
   const reports=[];
   for(const day of batch){
    try{
-    const {data}=await axios.get(leaveUrl(day,'2'),{timeout:18000,maxRedirects:0,headers:{'User-Agent':'Mozilla/5.0'}});
+    const {data}=await axios.get(leaveUrl(day,'2'),{timeout:process.env.DEPARTURE_RANGE?60000:18000,maxRedirects:0,headers:{'User-Agent':'Mozilla/5.0'}});
     reports.push({day,members:parseDepartureRows(data,day)});
    }catch{
     failures++;
