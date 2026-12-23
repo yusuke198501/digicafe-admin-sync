@@ -1,10 +1,11 @@
 const HISTORY_WEEKS = 8;
 const DAY_MS = 86_400_000;
-const CHECKPOINTS = ['09:00', '14:00', '17:00'];
+export const REPORT_HOURS = [9, 14, 17];
+const CHECKPOINTS = REPORT_HOURS.map(hour => String(hour).padStart(2, '0') + ':00');
 
 export const GOAL_SUMMARY_ID = '1ZRmMQTiTcYR8aWsbF_ZnPccnILKhjEXW9zgqPgHgzik';
 const metrics = [
-  {label: '売上（グロス）', unit: '円', actual: 102, goal: 1, header: 'サイト売上'},
+  {label: 'グロス売上', unit: '円', actual: 102, goal: 1, header: 'サイト売上'},
   {label: 'KPI（男性メッセージ送信数）', unit: '通', actual: 26, goal: 7, header: 'KPI(男性メッセージ送信数)'},
   {label: '男性新規登録', unit: '人', actual: 12, goal: 33, header: '男性登録'},
 ];
@@ -60,14 +61,28 @@ export function progressChecks(current, goals, history) {
     const fraction = ratios.length % 2 ? ratios[mid] : (ratios[mid - 1] + ratios[mid]) / 2;
     const target = Math.round(dailyGoal * fraction);
     if (target <= 0) return [];
-    return [{label, unit, actual, target, days: ratios.length, alert: actual * 5 <= target * 4}];
+    const mark = actual >= target ? '◯' : actual * 5 <= target * 4 ? '✕' : '△';
+    return [{column, label, unit, actual, target, days: ratios.length, mark}];
   });
 }
 
-export function formatProgressAlerts(clock, checks) {
-  const due = checks.filter(check => check.alert);
-  if (!due.length) return [];
+function displayedRate({actual, target, mark}) {
+  const rounded = (actual / target * 100).toFixed(1);
+  if (mark === '△' && rounded === '80.0') return '80%超';
+  if (mark === '△' && rounded === '100.0') return '100%未満';
+  return rounded + '%';
+}
+
+export function formatGoalProgress(current, checks) {
   const quantity = (value, unit) => value.toLocaleString('ja-JP') + unit;
-  return [`⚠ ${clock} 進捗アラート（達成率80％以下）`, ...due.map(({label, unit, actual, target}) =>
-    `${label}　実績 ${quantity(actual, unit)} ／ 目標 ${quantity(target, unit)}　達成率 ${(actual / target * 100).toFixed(1)}% ／ 不足 ${quantity(target - actual, unit)}`), ''];
+  const byColumn = new Map(checks.map(check => [check.column, check]));
+  return metrics.map(({label, unit, actual: column}) => {
+    const value = current[column];
+    const check = byColumn.get(column);
+    if (!check) {
+      return `— ${label}　${count(value) ? quantity(value, unit) + ' ／ 目標未取得' : '実績未取得'}`;
+    }
+    const shortage = check.mark === '✕' ? ` ／ 不足${quantity(check.target - check.actual, unit)}` : '';
+    return `${check.mark} ${label}　${quantity(check.actual, unit)} ／ 目標${quantity(check.target, unit)}（${displayedRate(check)}）${shortage}`;
+  });
 }
