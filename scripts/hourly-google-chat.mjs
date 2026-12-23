@@ -1,4 +1,5 @@
 import {pathToFileURL} from 'node:url';
+import {GOAL_SUMMARY_ID, formatProgressAlerts, goalHistoryRows, goalsForDay, isGoalCheckpoint, progressChecks} from './hourly-progress-alerts.mjs';
 
 const HOUR = 3_600_000;
 const MINUTE = 60_000;
@@ -64,7 +65,7 @@ const count = value => Number.isSafeInteger(value) && value >= 0;
 const displayTime = stamp => stamp.slice(5, 16).replace('-', '/');
 const signed = (value, formatted) => (value > 0 ? '＋' : value < 0 ? '−' : '') + formatted;
 
-export function formatReport(hour, observations, current = [], previous = []) {
+export function formatReport(hour, observations, current = [], previous = [], checks = []) {
   if (!observations.current) {
     const updated = observations.last ? `\n最終取得 ${displayTime(observations.last.stamp)}` : '';
     return `【DC 現状進捗｜${displayTime(jstTimestamp(hour))}枠】\nデータ更新待ち${updated}`;
@@ -83,7 +84,8 @@ export function formatReport(hour, observations, current = [], previous = []) {
     const rate = prior === 0 ? '—' : signed(delta, (Math.abs(delta) / prior * 100).toFixed(1)) + '%';
     return `${actual}（${amount}／${rate}）`;
   });
-  return [`【DC 現状進捗｜${when}時点】`, baseline, '', ...lines].join('\n');
+  const clock = jstTimestamp(hour).slice(11, 16);
+  return [`【DC 現状進捗｜${when}時点】`, baseline, '', ...formatProgressAlerts(clock, checks), ...lines].join('\n');
 }
 
 export function webhookUrl(value, hour) {
@@ -101,13 +103,27 @@ function ensureSnapshot(row, observation) {
   return row;
 }
 
-async function readSheet(hour, now) {
+async function readGoalAlerts(sheets, index, hourStamp, current) {
+  const daily = await sheets.get({spreadsheetId: GOAL_SUMMARY_ID, range: "'総合'!A1:AH40", valueRenderOption: 'UNFORMATTED_VALUE'});
+  const goals = goalsForDay(daily.data.values ?? [], hourStamp.slice(0, 10));
+  const pairs = goalHistoryRows(index, hourStamp);
+  if (!goals || !pairs.length) return [];
+  const observations = pairs.flatMap(({checkpoint, final}) => [checkpoint, final]);
+  const ranges = observations.map(({row}) => `${SHEET}A${row}:CY${row}`);
+  const values = await sheets.batchGet({spreadsheetId: SPREADSHEET_ID, ranges, valueRenderOption: 'UNFORMATTED_VALUE'});
+  const rows = observations.map((observation, i) => ensureSnapshot(values.data.valueRanges?.[i]?.values?.[0], observation));
+  const history = pairs.map((_, i) => rows.slice(2 * i, 2 * i + 2));
+  return progressChecks(current, goals, history);
+}
+
+async function readSheet(hour, now, sending) {
   const {google} = await import('googleapis');
   const credentials = JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON);
   const auth = new google.auth.GoogleAuth({credentials, scopes: ['https://www.googleapis.com/auth/spreadsheets.readonly']});
   const sheets = google.sheets({version: 'v4', auth}).spreadsheets.values;
   const list = await sheets.get({spreadsheetId: SPREADSHEET_ID, range: SHEET + 'A2:A', valueRenderOption: 'UNFORMATTED_VALUE'});
-  const observations = selectObservations(list.data.values ?? [], hour, now);
+  const index = list.data.values ?? [];
+  const observations = selectObservations(index, hour, now);
   if (!observations.current) return {observations};
 
   const targets = [observations.current, observations.previous].filter(Boolean);
@@ -117,26 +133,41 @@ async function readSheet(hour, now) {
   if (headers?.[0] !== '日時' || metrics.some(({column, header}) => headers[column] !== header)) {
     throw Error('シート8の指標の列を確認できません。');
   }
-  return {
+  const data = {
     observations,
     current: ensureSnapshot(current, observations.current),
     previous: observations.previous ? ensureSnapshot(previous, observations.previous) : undefined,
   };
+  const hourStamp = jstTimestamp(hour);
+  if (!isGoalCheckpoint(hourStamp.slice(11, 16))) return data;
+  if (headers[26] !== '全体受信数') throw Error('シート8のKPI列を確認できません。');
+  try {
+    return {...data, checks: await readGoalAlerts(sheets, index, hourStamp, data.current)};
+  } catch {
+    if (!sending) throw Error('時点目標の読み取りまたは照合に失敗しました。');
+    console.warn('::warning::時点目標を読み取れなかったため、通常の進捗のみ投稿します。');
+    return data;
+  }
 }
 
 async function main() {
   const sending = process.env.GITHUB_EVENT_NAME === 'schedule';
   const now = Date.now();
-  const hour = reportHour(process.env.DC_HOURLY_RUN_CREATED_AT ?? new Date(now).toISOString());
+  const preview = sending ? '' : (process.env.DC_HOURLY_PREVIEW_HOUR ?? '').trim();
+  const hour = preview ? parseTimestamp(preview + ':00') : reportHour(process.env.DC_HOURLY_RUN_CREATED_AT ?? new Date(now).toISOString());
+  if (!Number.isFinite(hour) || hour % HOUR !== 0 || hour > now) throw Error('確認する時刻に過去の正時を指定してください。');
   const url = webhookUrl(process.env.DC_GOOGLE_CHAT_WEBHOOK_URL, hour);
   if (sending && now >= hour + HOUR + SCHEDULE_MINUTE * MINUTE) throw Error('次の報告時刻を過ぎたため、古い報告は送信しません。');
 
-  const {observations, current, previous} = await readSheet(hour, now).catch(() => { throw Error('シート8の読み取りまたは列の照合に失敗しました。'); });
-  const text = formatReport(hour, observations, current, previous);
+  const {observations, current, previous, checks = []} = await readSheet(hour, now, sending)
+    .catch(() => { throw Error('シート8またはDC集計「総合」の読み取りと照合に失敗しました。'); });
+  const text = formatReport(hour, observations, current, previous, checks);
   console.log(JSON.stringify({mode: sending ? 'scheduled' : 'preview', hour: jstTimestamp(hour),
     observation: observations.current?.stamp ?? null, comparison: observations.previous?.stamp ?? null,
     metricsRead: metrics.filter(({column}) => count(current?.[column])).length,
-    metricsCompared: metrics.filter(({column}) => count(current?.[column]) && count(previous?.[column])).length}));
+    metricsCompared: metrics.filter(({column}) => count(current?.[column]) && count(previous?.[column])).length,
+    goalsChecked: checks.length, goalsAlerted: checks.filter(check => check.alert).length,
+    historyDays: checks.map(check => check.days)}));
   if (!sending) return;
 
   // The webhook URL, response body, and report text are intentionally excluded from public Actions logs.
