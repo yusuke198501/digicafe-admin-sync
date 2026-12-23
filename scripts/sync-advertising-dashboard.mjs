@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {normalizeProbe,validateImport} from './advertising-domain.mjs';
 import {extraAcquisitionRecords,publishAcquisitionCodes} from './publish-acquisition-codes.mjs';
-const origin='https://dc-ad-performance.dev-uf-4351.chatgpt.site';
+const origin='https://ad-report.comucomu.xyz';
 const token=process.env.AD_DASHBOARD_SERVICE_TOKEN;
 if(!token)throw Error('AD_DASHBOARD_SERVICE_TOKEN is not configured');
 const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Tokyo'}).format(new Date());
