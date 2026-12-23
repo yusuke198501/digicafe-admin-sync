@@ -1,4 +1,3 @@
-import {createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {GOAL_SUMMARY_ID, formatProgressAlerts, goalHistoryRows, goalsForDay, isGoalCheckpoint, progressChecks} from './hourly-progress-alerts.mjs';
 
@@ -89,24 +88,15 @@ export function formatReport(hour, observations, current = [], previous = [], ch
   return [`【DC 現状進捗｜${when}時点】`, baseline, '', ...formatProgressAlerts(clock, checks), ...lines].join('\n');
 }
 
-function reportRequestId(hour) {
-  const dnsNamespace = Buffer.from('6ba7b8109dad11d180b400c04fd430c8','hex');
-  const slot = jstTimestamp(hour).slice(0, 13).replace(' ', '-');
-  // UUID v5 keeps the same retry ID for a reporting slot across workflow runs.
-  const hash = createHash('sha1').update(dnsNamespace).update(`${slot}.dc-operations-insight.dev-uf-4351.chatgpt.site`).digest();
-  hash[6] = (hash[6] & 0x0f) | 0x50;
-  hash[8] = (hash[8] & 0x3f) | 0x80;
-  return [hash.subarray(0,4),hash.subarray(4,6),hash.subarray(6,8),hash.subarray(8,10),hash.subarray(10,16)]
-    .map(part => part.toString('hex')).join('-');
-}
-
-export function webhookUrl(value, hour) {
+export function webhookUrl(value) {
   const url = URL.parse(value ?? '');
+  const key = url?.searchParams.get('key');
+  const token = url?.searchParams.get('token');
   if (!url || url.origin !== 'https://chat.googleapis.com' || url.username || url.password || url.hash ||
-      !/^\/v1\/spaces\/[\w-]+\/messages$/.test(url.pathname) || !url.searchParams.get('key') || !url.searchParams.get('token')) {
+      !/^\/v1\/spaces\/[\w-]+\/messages$/.test(url.pathname) || !key || !token) {
     throw Error('Google Chat の Webhook URL を確認できません。');
   }
-  url.searchParams.set('requestId', reportRequestId(hour));
+  url.search = new URLSearchParams({key, token}).toString();
   return url;
 }
 
@@ -196,7 +186,7 @@ async function main() {
   const now = Date.now();
   const {hour, mode} = reportRun(process.env, now);
   const sending = mode !== 'preview';
-  const url = webhookUrl(process.env.DC_GOOGLE_CHAT_WEBHOOK_URL, hour);
+  const url = webhookUrl(process.env.DC_GOOGLE_CHAT_WEBHOOK_URL);
 
   const {observations, current, previous, checks = []} = await readSheet(hour, now, sending)
     .catch(() => { throw Error('シート8またはDC集計「総合」の読み取りと照合に失敗しました。'); });
@@ -212,7 +202,12 @@ async function main() {
   // The webhook URL, response body, and report text are intentionally excluded from public Actions logs.
   const result = await fetch(url, {method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
     headers: {'Content-Type': 'application/json'}, body: JSON.stringify({text})})
-    .catch(() => { throw Error('Google Chat への接続に失敗しました。'); });
+    .catch(() => null);
+  // An unconfirmed delivery can already be visible in Chat. Complete the run with a warning so the same slot isn't retried automatically.
+  if (!result || result.status === 408 || result.status >= 500) {
+    console.warn('::warning::Google Chatの受理を確認できません。重複を避けるため、自動再送は保留します。');
+    return;
+  }
   if (!result.ok) {
     const category = chatErrorCategory(await result.json().catch(() => null));
     throw Error(`Google Chat が投稿を受け付けませんでした（HTTP ${result.status}, ${category}）。`);

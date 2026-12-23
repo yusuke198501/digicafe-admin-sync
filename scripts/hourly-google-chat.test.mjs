@@ -60,13 +60,10 @@ test('shows gross sales, actual comparison times, zero, and missing values accur
   assert.match(report, /男性年齢確認　未取得/);
 });
 
-test('restricts webhook destinations and uses the same request ID for a retried slot', () => {
-  const value = 'https://chat.googleapis.com/v1/spaces/sample/messages?key=example&token=example';
-  assert.throws(() => webhookUrl(value.replace('chat.googleapis.com', 'example.com'), hour), /Webhook URL/);
-  const requestId = at => webhookUrl(value, at).searchParams.get('requestId');
-  assert.match(requestId(hour),/^[a-f0-9]{8}-[a-f0-9]{4}-5[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
-  assert.equal(requestId(hour), requestId(reportHour('2026-12-23T06:11:00Z')));
-  assert.notEqual(requestId(hour), requestId(hour + 3_600_000));
+test('restricts webhook destinations and sends only the webhook authentication parameters', () => {
+  const value = 'https://chat.googleapis.com/v1/spaces/sample/messages?key=example&token=example&requestId=unsupported';
+  assert.throws(() => webhookUrl(value.replace('chat.googleapis.com', 'example.com')), /Webhook URL/);
+  assert.deepEqual([...webhookUrl(value).searchParams.keys()], ['key','token']);
 });
 
 test('categorizes Chat errors without logging secret or report values', () => {
