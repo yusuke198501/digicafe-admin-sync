@@ -94,7 +94,7 @@ permissions:
   contents: read
   actions: write
 concurrency:
-  group: sheet8-snapshot
+  group: ${{ inputs.sales_goal_forecast_check && 'sheet8-sales-goal-check' || 'sheet8-snapshot' }}
   cancel-in-progress: false
 jobs:
   snapshot:
