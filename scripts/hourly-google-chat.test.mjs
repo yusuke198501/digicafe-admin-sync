@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {formatReport, reportHour, reportRun, selectObservations, webhookUrl} from './hourly-google-chat.mjs';
+import {chatErrorCategory, formatReport, reportHour, reportRun, selectObservations, webhookUrl} from './hourly-google-chat.mjs';
 
 const hour = reportHour('2026-12-23T06:10:03Z');
 const now = Date.parse('2026-12-23T06:12:00Z');
@@ -66,4 +66,11 @@ test('restricts webhook destinations and uses the same request ID for a retried 
   const requestId = at => webhookUrl(value, at).searchParams.get('requestId');
   assert.equal(requestId(hour), requestId(reportHour('2026-12-23T06:11:00Z')));
   assert.notEqual(requestId(hour), requestId(hour + 3_600_000));
+});
+
+test('categorizes Chat errors without logging secret or report values', () => {
+  assert.equal(chatErrorCategory({error:{message:'Invalid request_id: value',status:'INVALID_ARGUMENT'}}),'request-id');
+  assert.equal(chatErrorCategory({error:{message:'API key not valid: secret',status:'INVALID_ARGUMENT'}}),'api-key');
+  assert.equal(chatErrorCategory({message:'Invalid webhook token: secret'}),'webhook-auth');
+  assert.equal(chatErrorCategory({error:{message:'secret'}}),'unknown');
 });

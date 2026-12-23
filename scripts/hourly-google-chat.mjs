@@ -98,6 +98,20 @@ export function webhookUrl(value, hour) {
   return url;
 }
 
+export function chatErrorCategory(payload) {
+  const error = payload?.error ?? payload;
+  const message = typeof error?.message === 'string' ? error.message : '';
+  const details = Array.isArray(error?.details) ? error.details : [];
+  const fields = details.flatMap(detail => Array.isArray(detail?.fieldViolations) ? detail.fieldViolations.map(item => item?.field) : []);
+  if (/request[_ .-]*id|idempoten|uuid/i.test(message) || fields.some(field => /request[_ .-]*id/i.test(String(field)))) return 'request-id';
+  if (/api key/i.test(message) || details.some(detail => /^API_KEY_/.test(detail?.reason ?? ''))) return 'api-key';
+  if (/token|credential|authenticat/i.test(message)) return 'webhook-auth';
+  if (/webhook|space/i.test(message)) return 'webhook-space';
+  if (/json|payload|message text/i.test(message)) return 'request-body';
+  if (['INVALID_ARGUMENT','PERMISSION_DENIED','NOT_FOUND','RESOURCE_EXHAUSTED','FAILED_PRECONDITION','UNAVAILABLE'].includes(error?.status)) return error.status;
+  return 'unknown';
+}
+
 function ensureSnapshot(row, observation) {
   if (row?.[0] !== observation.stamp) throw Error('集計中にシート8の行が移動しました。');
   return row;
@@ -185,7 +199,10 @@ async function main() {
   const result = await fetch(url, {method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
     headers: {'Content-Type': 'application/json'}, body: JSON.stringify({text})})
     .catch(() => { throw Error('Google Chat への接続に失敗しました。'); });
-  if (!result.ok) throw Error(`Google Chat が投稿を受け付けませんでした（HTTP ${result.status}）。`);
+  if (!result.ok) {
+    const category = chatErrorCategory(await result.json().catch(() => null));
+    throw Error(`Google Chat が投稿を受け付けませんでした（HTTP ${result.status}, ${category}）。`);
+  }
   console.log('Google Chat accepted the hourly report.');
 }
 
