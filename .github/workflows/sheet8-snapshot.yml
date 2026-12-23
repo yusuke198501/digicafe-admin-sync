@@ -90,6 +90,10 @@ on:
         description: 'Refresh only DC departures for a date or YYYY-MM-DD:YYYY-MM-DD'
         type: string
         default: ''
+      departures_frm_only:
+        description: 'With departures_range, backfill only the anonymous frm departure counts'
+        type: boolean
+        default: false
       sales_goal_forecast_check:
         description: 'Verify the sales forecast recording connection without saving a record'
         type: boolean
@@ -342,6 +346,7 @@ jobs:
           node-version: 22
       - run: npm ci --omit=dev
       - name: Refresh departure counts and paid history
+        if: ${{ !inputs.departures_frm_only }}
         env:
           DEPARTURE_RANGE: ${{ inputs.departures_range }}
           DEPARTURE_SNAPSHOT: ${{ needs.snapshot.outputs.snapshot_timestamp }}
@@ -350,6 +355,13 @@ jobs:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           DC_MEMBER_DETAILS_SPREADSHEET_ID: '1vMU-I1u4JkgjpZyFH45AYL8QH5KNsEpNlgVvJncuHM8'
         run: node scripts/member-departures.mjs
+      - name: Refresh daily departure counts by frm
+        if: ${{ !cancelled() && (inputs.departures_range == '' || inputs.departures_frm_only) }}
+        env:
+          DEPARTURE_RANGE: ${{ inputs.departures_range }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          DC_MEMBER_DETAILS_SPREADSHEET_ID: '1vMU-I1u4JkgjpZyFH45AYL8QH5KNsEpNlgVvJncuHM8'
+        run: node scripts/frm-departures.mjs
   sales-goal-forecast:
     needs: snapshot
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (inputs.sales_goal_forecast_check || needs.snapshot.outputs.sales_goal_slot == 'true') }}
