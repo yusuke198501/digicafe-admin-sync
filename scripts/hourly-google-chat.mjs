@@ -16,6 +16,12 @@ const metrics = [
   {label: '男性新規登録', unit: '人', column: 12, header: '新規登録数'},
   {label: '男性年齢確認', unit: '人', column: 24, header: '年確数'},
 ];
+const boxColumns = [
+  ['A', 33, 69],
+  ['B', 34, 70],
+  ['C', 35, 71],
+  ['E', 36, 72],
+];
 
 function jstTimestamp(ms) {
   return new Date(ms + 9 * HOUR).toISOString().slice(0, 19).replace('T', ' ');
@@ -64,8 +70,18 @@ export function selectObservations(index, hour, now) {
 const count = value => Number.isSafeInteger(value) && value >= 0;
 const displayTime = stamp => stamp.slice(5, 16).replace('-', '/');
 const signed = (value, formatted) => (value > 0 ? '＋' : value < 0 ? '−' : '') + formatted;
+const boxCount = value => count(value) ? value.toLocaleString('ja-JP') + '件' : '未取得';
 
-export function formatReport(hour, observations, current = [], previous = [], checks = []) {
+export function readBoxStatus(row, headers) {
+  const read = (column, header) => headers[column] === header && count(row[column]) ? row[column] : null;
+  return boxColumns.map(([name, unread, aged]) => ({
+    name,
+    unread: read(unread, `BOX ${name} 未読数`),
+    aged: read(aged, `BOX ${name} 24時間以上の未読数`),
+  }));
+}
+
+export function formatReport(hour, observations, current = [], previous = [], checks = [], boxes = readBoxStatus([], [])) {
   if (!observations.current) {
     const updated = observations.last ? `\n最終取得 ${displayTime(observations.last.stamp)}` : '';
     return `【DC 現状進捗｜${displayTime(jstTimestamp(hour))}枠】\nデータ更新待ち${updated}`;
@@ -85,7 +101,10 @@ export function formatReport(hour, observations, current = [], previous = [], ch
     return `${actual}（${amount}／${rate}）`;
   });
   const clock = jstTimestamp(hour).slice(11, 16);
-  return [`【DC 現状進捗｜${when}時点】`, baseline, '', ...formatProgressAlerts(clock, checks), ...lines].join('\n');
+  const boxLines = boxes.map(({name, unread, aged}) =>
+    `BOX ${name}　${boxCount(unread)}（24時間以上 ${boxCount(aged)}）`);
+  return [`【DC 現状進捗｜${when}時点】`, baseline, '', ...formatProgressAlerts(clock, checks), ...lines,
+    '', '【BOX状況｜未返信の目安（管理画面の未読）】', ...boxLines].join('\n');
 }
 
 export function webhookUrl(value) {
@@ -155,6 +174,7 @@ async function readSheet(hour, now, sending) {
     observations,
     current: ensureSnapshot(current, observations.current),
     previous: observations.previous ? ensureSnapshot(previous, observations.previous) : undefined,
+    boxes: readBoxStatus(current, headers),
   };
   const hourStamp = jstTimestamp(hour);
   if (!isGoalCheckpoint(hourStamp.slice(11, 16))) return data;
@@ -188,13 +208,15 @@ async function main() {
   const sending = mode !== 'preview';
   const url = webhookUrl(process.env.DC_GOOGLE_CHAT_WEBHOOK_URL);
 
-  const {observations, current, previous, checks = []} = await readSheet(hour, now, sending)
+  const {observations, current, previous, checks = [], boxes = []} = await readSheet(hour, now, sending)
     .catch(() => { throw Error('シート8またはDC集計「総合」の読み取りと照合に失敗しました。'); });
-  const text = formatReport(hour, observations, current, previous, checks);
+  const text = formatReport(hour, observations, current, previous, checks, boxes);
   console.log(JSON.stringify({mode, hour: jstTimestamp(hour),
     observation: observations.current?.stamp ?? null, comparison: observations.previous?.stamp ?? null,
     metricsRead: metrics.filter(({column}) => count(current?.[column])).length,
     metricsCompared: metrics.filter(({column}) => count(current?.[column]) && count(previous?.[column])).length,
+    boxUnreadRead: boxes.filter(({unread}) => count(unread)).length,
+    boxAgedUnreadRead: boxes.filter(({aged}) => count(aged)).length,
     goalsChecked: checks.length, goalsAlerted: checks.filter(check => check.alert).length,
     historyDays: checks.map(check => check.days)}));
   if (!sending) return;
