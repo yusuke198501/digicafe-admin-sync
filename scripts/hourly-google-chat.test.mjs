@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {chatErrorCategory, formatReport, reportHour, reportRun, selectObservations, webhookUrl} from './hourly-google-chat.mjs';
+import {chatErrorCategory, formatReport, readBoxStatus, reportHour, reportRun, selectObservations, webhookUrl} from './hourly-google-chat.mjs';
 
 const hour = reportHour('2026-12-23T06:10:03Z');
 const now = Date.parse('2026-12-23T06:12:00Z');
@@ -64,6 +64,24 @@ test('restricts webhook destinations and sends only the webhook authentication p
   const value = 'https://chat.googleapis.com/v1/spaces/sample/messages?key=example&token=example&requestId=unsupported';
   assert.throws(() => webhookUrl(value.replace('chat.googleapis.com', 'example.com')), /Webhook URL/);
   assert.deepEqual([...webhookUrl(value).searchParams.keys()], ['key','token']);
+});
+
+test('adds current BOX A/B/C/E counts, retaining zero and omitting unverified values', () => {
+  const observations = selectObservations([['2026-12-23 15:00:01']], hour, now);
+  const current = [], headers = [];
+  for (const [index, name] of ['A', 'B', 'C', 'E'].entries()) {
+    headers[33 + index] = `BOX ${name} 未読数`;
+    headers[69 + index] = `BOX ${name} 24時間以上の未読数`;
+  }
+  [current[33], current[34], current[35], current[36]] = [177, 115, 19, 267];
+  [current[69], current[70], current[71], current[72]] = [27, 4, 0, ''];
+  headers[34] = '別の指標';
+  const text = formatReport(hour, observations, current, [], [], readBoxStatus(current, headers));
+  assert.match(text, /BOX A　177件（24時間以上 27件）/);
+  assert.match(text, /BOX B　未取得（24時間以上 4件）/);
+  assert.match(text, /BOX C　19件（24時間以上 0件）/);
+  assert.match(text, /BOX E　267件（24時間以上 未取得）$/);
+  assert.doesNotMatch(text, /BOX [HIJMQ]/);
 });
 
 test('categorizes Chat errors without logging secret or report values', () => {
