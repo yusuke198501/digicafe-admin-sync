@@ -1,6 +1,6 @@
 const HISTORY_WEEKS = 8;
 const DAY_MS = 86_400_000;
-export const REPORT_HOURS = [9, 14, 17];
+export const REPORT_HOURS = [7, 10, 13, 17, 20];
 const CHECKPOINTS = REPORT_HOURS.map(hour => String(hour).padStart(2, '0') + ':00');
 
 export const GOAL_SUMMARY_ID = '1ZRmMQTiTcYR8aWsbF_ZnPccnILKhjEXW9zgqPgHgzik';

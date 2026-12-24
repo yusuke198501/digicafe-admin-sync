@@ -129,7 +129,7 @@ jobs:
           $now = [DateTimeOffset]::UtcNow
           if ($now.Minute -lt 10 -or $now.Minute -ge 30) { exit 0 }
           $jst = $now.ToOffset([TimeSpan]::FromHours(9))
-          if ($jst.Hour -notin @(9, 14, 17)) { exit 0 }
+          if ($jst.Hour -notin @(7, 10, 13, 17, 20)) { exit 0 }
           if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
             $env:Path = (Join-Path $env:ProgramFiles 'GitHub CLI') + ';' + $env:Path
           }
