@@ -101,7 +101,7 @@ test('shows gross sales, actual comparison times, zero, and missing values accur
   assert.match(report, /グロス売上　630,000円（−25,000円／−3.8%）/);
   assert.match(report, /入金者数　0人（0人／—）/);
   assert.match(report, /やり取り受信　860通（＋18通／＋2.1%）/);
-  assert.match(report, /男性新規登録　59人（比較データなし）/);
+  assert.match(report, /男性新規登録　59人（前日データ欠損）/);
   assert.match(report, /男性年齢確認　未取得/);
 });
 
