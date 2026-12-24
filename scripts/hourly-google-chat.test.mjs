@@ -35,8 +35,19 @@ test('compares yesterday at the same minute before using a nearby reading from t
   assert.deepEqual([current.row, previous.row], [5, 3]);
   timestamps.push(['2026-12-22 15:02:01']);
   assert.equal(selectObservations(timestamps, hour, now).previous.stamp, '2026-12-22 15:02:01');
-  const distant = [['2026-12-22 15:08:00'], ['2026-12-23 15:02:00']];
+  const distant = [['2026-12-22 14:59:59'], ['2026-12-22 15:30:00'], ['2026-12-23 15:02:00']];
   assert.equal(selectObservations(distant, hour, now).previous, undefined);
+});
+
+test('compares the 13:01 report with a late 13:10 observation from the preceding day', () => {
+  const midday = Date.parse('2026-12-24T13:00:00+09:00');
+  const observations = selectObservations([
+    ['2026-12-23 12:31:15'], ['2026-12-23 13:10:54'], ['2026-12-23 13:29:59'],
+    ['2026-12-23 13:30:00'], ['2026-12-24 13:01:06'], ['2026-12-24 13:11:00'],
+  ], midday, midday+12*60_000);
+  assert.equal(observations.current.stamp, '2026-12-24 13:01:06');
+  assert.equal(observations.previous.stamp, '2026-12-23 13:10:54');
+  assert.match(formatReport(midday, observations), /前日 12\/23 13:10 との比較/);
 });
 
 test('an earlier half-hour is only used to show the last successful observation', () => {
