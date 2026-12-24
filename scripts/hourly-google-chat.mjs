@@ -119,14 +119,13 @@ export function formatReport(hour, observations, current = [], previous = [], ch
   const title = closing ? `【DC 前日の結果｜${when.slice(0, 5)} 締め】` : `【DC 現状進捗｜${when}時点】`;
   const baseline = closing
     ? observations.previous ? `${displayTime(observations.previous.stamp).slice(0, 5)} 締めとの比較` : '比較する日の締めデータなし'
-    : observations.previous ? `前日 ${displayTime(observations.previous.stamp)} との比較` : '前日同時刻の比較データなし';
+    : observations.previous ? `前日 ${displayTime(observations.previous.stamp)} との比較` : '前日データ欠損（同じ30分枠に記録なし）';
   const lines = metrics.map(({column, label, unit}) => {
     const value = current[column];
     const prior = previous[column];
-    if (!count(value)) return `${label}　未取得`;
+    if (!count(value)) return `${label}　未取得（当日データ欠損）`;
     const actual = `${label}　${value.toLocaleString('ja-JP')}${unit}`;
-    if (!observations.previous) return actual;
-    if (!count(prior)) return `${actual}（比較データなし）`;
+    if (!observations.previous || !count(prior)) return `${actual}（前日データ欠損）`;
     const delta = value - prior;
     const amount = signed(delta, Math.abs(delta).toLocaleString('ja-JP')) + unit;
     const rate = prior === 0 ? '—' : signed(delta, (Math.abs(delta) / prior * 100).toFixed(1)) + '%';
