@@ -5,7 +5,7 @@ const HOUR = 3_600_000;
 const MINUTE = 60_000;
 const DAY = 24 * HOUR;
 const SCHEDULE_MINUTE = 10;
-const OBSERVATION_DRIFT_MINUTES = 4;
+const COLLECTION_SLOT_MINUTES = 30;
 const SHEET = "'シート8'!";
 const SPREADSHEET_ID = '1gsDZpoK1WZ4iZN4F8AqCdRw2EJotpixposi8KgIy4gU';
 const metrics = [
@@ -71,7 +71,6 @@ export function selectObservations(index, hour, now) {
   const last = observations[0];
   if (!last || last.at < hour) return {last};
 
-  const previousHour = hour - DAY;
   const currentMinute = Math.floor(last.at / MINUTE);
   const previousMinute = currentMinute - DAY / MINUTE;
   // Sheet8 can finish a few minutes apart on two days in the same collection slot.
@@ -80,13 +79,10 @@ export function selectObservations(index, hour, now) {
     const minute = Math.floor(observation.at / MINUTE);
     if (!byClock.has(minute)) byClock.set(minute, observation);
   }
-  let previous = byClock.get(previousMinute);
-  if (!previous && last.at < hour + (OBSERVATION_DRIFT_MINUTES + 1) * MINUTE) {
-    const firstMinute = previousHour / MINUTE;
-    const slots = Array.from({length: OBSERVATION_DRIFT_MINUTES + 1}, (_, offset) => firstMinute + offset)
-      .sort((a, b) => Math.abs(a - previousMinute) - Math.abs(b - previousMinute) || a - b);
-    previous = slots.map(minute => byClock.get(minute)).find(Boolean);
-  }
+  const firstMinute = Math.floor(previousMinute / COLLECTION_SLOT_MINUTES) * COLLECTION_SLOT_MINUTES;
+  const slotMinutes = Array.from({length: COLLECTION_SLOT_MINUTES}, (_, offset) => firstMinute + offset)
+    .sort((a, b) => Math.abs(a - previousMinute) - Math.abs(b - previousMinute) || a - b);
+  const previous = slotMinutes.map(minute => byClock.get(minute)).find(Boolean);
   return {current: last, previous, boxCurrent: last, previousReport};
 }
 
