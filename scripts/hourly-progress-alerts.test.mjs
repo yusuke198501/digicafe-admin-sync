@@ -14,7 +14,8 @@ test('uses up to eight preceding same weekdays with both the checkpoint and clos
   ];
   const references = goalHistoryRows(rows, `${day} 09:00:00`);
   assert.deepEqual(references.map(({checkpoint, final}) => [checkpoint.row, final.row]), [[6, 8], [2, 3]]);
-  assert.deepEqual(['09:00', '12:00', '14:00', '17:00', '21:00'].map(isGoalCheckpoint), [true, false, true, true, false]);
+  assert.deepEqual(['07:00', '09:00', '10:00', '13:00', '14:00', '17:00', '20:00', '21:00'].map(isGoalCheckpoint),
+    [true, false, true, true, false, true, true, false]);
 });
 
 test('reads the date-specific goals, and detects a wrong month or moved target header', () => {
