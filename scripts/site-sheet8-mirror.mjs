@@ -29,8 +29,14 @@ async function requestMirror(token,body){
 
 export async function sheet8MirrorClient(google){
  const token=await workflowIdentity();
- const read=(ranges)=>requestMirror(token,{ranges:ranges.map(range=>range.slice(sheet8.length))});
+ const directStamps=new Set();
+ const read=async ranges=>{
+  const data=await requestMirror(token,{ranges:ranges.map(range=>range.slice(sheet8.length))});
+  for(const stamp of data.directStamps??[])directStamps.add(stamp);
+  return data;
+ };
  return {
+  directStamps,
   async get(options){
    if(options.spreadsheetId!==sourceId||!options.range.startsWith(sheet8))return google.get(options);
    const data=await read([options.range]);
@@ -45,12 +51,13 @@ export async function sheet8MirrorClient(google){
 
 async function run(){
  const token=await workflowIdentity();
+ const expected=process.env.SHEET8_SNAPSHOT_AT||null;
  for(const delay of [0,5000,12000]){
   if(delay)await pause(delay);
   try{
-   const mirror=await requestMirror(token,{});
+   const mirror=await requestMirror(token,{expected});
    if(mirror.complete!==true||mirror.running===true||!Number.isSafeInteger(mirror.rows))throw Error('sheet8_mirror_not_ready');
-   console.log(JSON.stringify({sheet8DbSync:{rows:mirror.rows,checkedAt:mirror.checkedAt,expected:process.env.SHEET8_SNAPSHOT_AT||null}}));
+   console.log(JSON.stringify({sheet8DbSync:{rows:mirror.rows,checkedAt:mirror.checkedAt,expected,comparison:mirror.comparison??null}}));
    return;
   }catch(error){
    if(error.message==='sheet8_database_http_403')throw error;
