@@ -660,6 +660,7 @@ async function main() {
   if (finalSnapshot && timestamps.some(([stamp]) => stamp === timestamp)) {
     if (protectedClose && !protectedClose.applied) {
       await retryRead(()=>replayCloseMetrics(sheets.spreadsheets.values,spreadsheetId,timestamps,closeDirectory,protectedClose));
+      console.log(JSON.stringify({closeMetricsApplied:{date,metrics:protectedClose.metrics,mode:'replay'}}));
     }
     console.log('前日の締め記録は取得済みです。');
     await saveGa4AtClose();
@@ -819,9 +820,9 @@ async function main() {
       clicksByCode=summary.byCode;
       return [summary.clicks];
     }),
-    collectMetric('M 新規登録数 / Y 年確数',2,async()=>{
+    collectMetric(finalSnapshot?'M 新規登録数':'M 新規登録数 / Y 年確数',finalSnapshot?1:2,async()=>{
       const metrics = parseRegistrationMetrics(await partnerGet(registrationUrl(date)),date);
-      return [metrics.registrations,metrics.ageVerifications];
+      return finalSnapshot?[metrics.registrations]:[metrics.registrations,metrics.ageVerifications];
     }),
     collectMetric('N/O 当月DAU・受信数',2,async()=>parseCohortMail(await partnerGet(cohortMailUrl(date)))),
     collectMetric('R/S 2ヶ月目DAU・受信数',2,async()=>parseCohortMail(await partnerGet(cohortMailUrl(date,true)))),
@@ -943,7 +944,10 @@ async function main() {
   }
   console.log(JSON.stringify({range,timestamp:row[0],fieldCount:row.length,boxFieldsAvailable:row.slice(33).map(v=>v!=='')}));
   if(finalSnapshot&&protectedClose&&!protectedClose.applied){
-    try{markCloseMetricsApplied(closeDirectory,protectedClose,read?.[0]);}
+    try{
+      markCloseMetricsApplied(closeDirectory,protectedClose,read?.[0]);
+      console.log(JSON.stringify({closeMetricsApplied:{date,metrics:protectedClose.metrics,mode:'close'}}));
+    }
     catch{console.warn('WARNING: 締め実績の一時保存を保持し、次回の処理で反映を再試行します。');}
   }
   if(gross!==undefined)try{
@@ -998,7 +1002,9 @@ async function main() {
   if(failed.length)console.warn(`::warning title=シート8の一部取得失敗::${failed.map(r=>r.metric).join('、')} は新規取得できず、既存の補完ルールを適用しています。`);
   try{
     const rowIndex=Number(range.match(/!A(\d+):/)?.[1])-1;
-    if(Number.isSafeInteger(rowIndex)&&rowIndex>=1)await sheets.spreadsheets.batchUpdate({spreadsheetId,requestBody:{requests:[{updateCells:{start:{sheetId:1467610996,rowIndex,columnIndex:0},rows:[{values:[{note:acquisitionNote(timestamp,acquisition)}]}],fields:'note'}}]}});
+    const note=acquisitionNote(timestamp,acquisition)+(finalSnapshot&&protectedClose
+      ? '\n締め直前の取得時刻: '+Object.entries(protectedClose.metrics).map(([key,value])=>key+' '+value.observedAt.slice(11)).join('、'):'');
+    if(Number.isSafeInteger(rowIndex)&&rowIndex>=1)await sheets.spreadsheets.batchUpdate({spreadsheetId,requestBody:{requests:[{updateCells:{start:{sheetId:1467610996,rowIndex,columnIndex:0},rows:[{values:[{note}]}],fields:'note'}}]}});
   }catch{console.warn('WARNING: 取得状況メモの追記に失敗。実行ログを確認してください。記録値は保存済みです。');}
   if (finalSnapshot) await saveGa4AtClose();
   else if (Number.isSafeInteger(ga4ActiveUsers)) await recordGa4Snapshot(sheets,spreadsheetId,timestamp,ga4ActiveUsers);

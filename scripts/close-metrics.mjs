@@ -66,7 +66,6 @@ export function markCloseMetricsApplied(directory, record, row) {
     throw Error('締め実績の書き戻し後の照合に失敗しました。');
   }
   writeJournal(directory, {...record, applied: true});
-  console.log(JSON.stringify({closeMetricsApplied: {date: record.date, metrics: record.metrics}}));
 }
 
 export async function replayCloseMetrics(values, spreadsheetId, timestamps, directory, record) {
