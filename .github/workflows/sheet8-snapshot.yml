@@ -2,6 +2,10 @@ name: シート8 30分集計・GA4 5分集計
 on:
   workflow_dispatch:
     inputs:
+      paid_activity_only:
+        description: 'Refresh counts of male users who paid within the last 180 days'
+        type: boolean
+        default: false
       forecast_setup:
         description: 'Refresh historical forecasts only; no source collection or snapshot writes'
         type: boolean
@@ -110,7 +114,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   snapshot:
-    if: ${{ !inputs.close_metrics_probe && !inputs.member_login_only && !inputs.sales_goal_forecast_check && inputs.departures_range == '' }}
+    if: ${{ !inputs.paid_activity_only && !inputs.close_metrics_probe && !inputs.member_login_only && !inputs.sales_goal_forecast_check && inputs.departures_range == '' }}
     permissions:
       contents: read
       actions: write
@@ -346,6 +350,36 @@ jobs:
         run: |
           gh workflow run sender-activity.yml --repo $env:GITHUB_REPOSITORY --ref main
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  paid-member-activity:
+    if: ${{ inputs.paid_activity_only && github.ref == 'refs/heads/main' }}
+    runs-on: [self-hosted, Windows, X64, UF-0049]
+    defaults:
+      run:
+        shell: powershell
+    timeout-minutes: 6
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm ci --omit=dev
+      - name: Collect 180-day paid member counts
+        id: paid_activity
+        env:
+          LOG_ACCOUNT: ${{ secrets.LOG_ACCOUNT }}
+          LOG_PASSWORD: ${{ secrets.LOG_PASSWORD }}
+          DC_SHEET8_DIRECT: 'true'
+        run: |
+          if ($env:COMPUTERNAME -ne 'UF-0049') { throw 'This job must run on UF-0049.' }
+          node scripts/sync-sheet8.js --paid-activity-only
+      - name: Save counts to the site database
+        if: ${{ !cancelled() && steps.paid_activity.outcome != 'skipped' }}
+        run: node scripts/sheet8-direct-queue.mjs snapshot
   close-metrics-probe:
     if: ${{ inputs.close_metrics_probe }}
     runs-on: [self-hosted, Windows, X64, UF-0049]
@@ -360,7 +394,7 @@ jobs:
         with:
           node-version: 22
       - run: npm ci --omit=dev
-      - name: Check the four close reports without writing data
+      - name: Check closing reports without writing data
         shell: powershell
         env:
           LOG_ACCOUNT: ${{ secrets.LOG_ACCOUNT }}

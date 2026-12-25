@@ -5,7 +5,7 @@ import {pathToFileURL} from 'node:url';
 import {setTimeout as pause} from 'node:timers/promises';
 
 const endpoint='https://dc-operations-insight.dev-uf-4351.chatgpt.site/api/sheet8/automation';
-const roles={snapshot:['snapshot','close'],payment:['payment']};
+const roles={snapshot:['snapshot','close','paidActivity'],payment:['payment']};
 
 function queueDirectory(workspace=process.env.RUNNER_WORKSPACE){
  if(!workspace)throw Error('direct_queue_workspace_missing');
@@ -13,7 +13,7 @@ function queueDirectory(workspace=process.env.RUNNER_WORKSPACE){
 }
 
 export function enqueueSheet8Direct(kind,stamp,cells,{workspace,now=Date.now,id=randomUUID}={}){
- if(!['snapshot','close','payment'].includes(kind)||!cells.length)throw Error('direct_queue_event_invalid');
+ if(![...roles.snapshot,...roles.payment].includes(kind)||!cells.length)throw Error('direct_queue_event_invalid');
  const directory=queueDirectory(workspace),event={id:id(),kind,stamp,capturedAt:now(),cells};
  mkdirSync(directory,{recursive:true});
  const file=join(directory,`${kind}-${event.capturedAt}-${event.id}.json`);
@@ -24,13 +24,15 @@ export function enqueueSheet8Direct(kind,stamp,cells,{workspace,now=Date.now,id=
 }
 
 export function queueCollectedSheet8(kind,stamp,cells){
- if(process.env.DC_SHEET8_DIRECT!=='true'||!cells.length)return;
+ if(process.env.DC_SHEET8_DIRECT!=='true'||!cells.length)return false;
  try{
   const event=enqueueSheet8Direct(kind,stamp,cells);
   console.log(JSON.stringify({sheet8DirectQueued:{id:event.id,stamp,kind,cells:cells.length}}));
+  return true;
  }catch(error){
   // The existing Sheet export stays available during the dual-write check.
   console.warn('::warning title=DBへの直接保存::送信待ちに保存できませんでした。 '+(error.code??'journal_failed'));
+  return false;
  }
 }
 
