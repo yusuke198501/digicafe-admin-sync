@@ -36,6 +36,7 @@ import { hourlyVoluntaryLeaves, fetchVoluntaryLeaves } from './voluntary-leaves.
 import { withSheetsQuotaRetry } from './sheets-quota-retry.mjs';
 import {closeJournalDirectory,closeMetricKeys,loadCloseMetrics,markCloseMetricsApplied,recordCloseMetric,replayCloseMetrics} from './close-metrics.mjs';
 import {setTimeout as delay} from 'node:timers/promises';
+import {queueCollectedSheet8} from './sheet8-direct-queue.mjs';
 
 const BASE = 'https://log.digicafe.jp/partner/';
 const SHEET = "'シート8'";
@@ -456,6 +457,13 @@ export async function readSnapshotIndex(values,spreadsheetId,headerRange){
   return {timestamps:index?.values??[],headers:headers?.values?.[0]??[]};
 }
 
+function queueProtectedClose(date,record){
+  if(!record)return;
+  const starts={senders:3,logins:4,verified:24,balance:87};
+  const cells=Object.entries(record.metrics).flatMap(([key,observation])=>observation.values.map((value,i)=>[starts[key]+i,value]));
+  queueCollectedSheet8('close',date+' 23:59:59',cells);
+}
+
 async function captureCloseMetrics(date, {probe = false, cutoff = Date.parse(date + 'T23:59:59.999+09:00') + 1} = {}) {
   const directory = probe ? null : closeJournalDirectory();
   const list = new URL('list', BASE);
@@ -503,6 +511,7 @@ async function captureCloseMetrics(date, {probe = false, cutoff = Date.parse(dat
     await collect();
   }
   const saved = probe ? null : loadCloseMetrics(directory, date);
+  if(saved)queueProtectedClose(date,saved);
   const missing = closeMetricKeys.filter((key, index) => probe ? result[index].status === 'rejected' : !saved?.metrics[key]);
   if (missing.length) throw Error('締め実績の未取得項目 ' + missing.join(', '));
 }
@@ -666,6 +675,7 @@ async function main() {
   const {timestamps,headers}=await retryRead(()=>readSnapshotIndex(sheets.spreadsheets.values,spreadsheetId,preloadHeaders?headerRange:null));
   if (finalSnapshot && timestamps.some(([stamp]) => stamp === timestamp)) {
     if (protectedClose && !protectedClose.applied) {
+      queueProtectedClose(date,protectedClose);
       await retryRead(()=>replayCloseMetrics(sheets.spreadsheets.values,spreadsheetId,timestamps,closeDirectory,protectedClose));
       console.log(JSON.stringify({closeMetricsApplied:{date,metrics:protectedClose.metrics,mode:'replay'}}));
     }
@@ -933,6 +943,19 @@ async function main() {
   }else if(!finalSnapshot){
     console.warn('WARNING: 6時間以内のBOX未読数が応答にありません。');
   }
+  const verifiedSenderCohorts=paidSenderCohorts?.reduce((sum,count)=>sum+count,0)===row[3]?paidSenderCohorts:null;
+  let paidSpending=null;
+  if(gridWidth>=95){
+    try{paidSpending=parsePaidMalePointSpending(await ptHtml,date);}
+    catch(error){console.warn('WARNING: 有料男性の利用項目別Ptを取得できませんでした。 '+error.message);}
+  }
+  const directCells=values.flatMap((value,column)=>column===0||value==null?[]:[[column,value]]);
+  if(gross!==undefined&&!appendGross)directCells.push([102,gross]);
+  if(paidSpending)directCells.push(...paidSpending.map((value,index)=>[90+index,value]));
+  if(gridWidth>=99&&paidCohortLogins.some(Number.isSafeInteger))directCells.push(...paidCohortLogins.flatMap((value,index)=>value==null?[]:[[96+index,value]]));
+  if(gridWidth>=102&&verifiedSenderCohorts)directCells.push(...verifiedSenderCohorts.map((value,index)=>[99+index,value]));
+  queueCollectedSheet8('snapshot',timestamp,directCells);
+
   const result = finalSnapshot ? await saveFinalSnapshot(sheets,spreadsheetId,timestamps,values) :
     await sheets.spreadsheets.values.append({
       spreadsheetId,range:`${SHEET}!A:${endColumn}`,valueInputOption:'RAW',insertDataOption:'INSERT_ROWS',
@@ -968,16 +991,17 @@ async function main() {
   }catch(error){console.warn('WARNING: グロス売上を照合できません。 '+safeFetchFailure(error));}
   try{
     const rowNumber=Number(range.match(/!A(\d+):/)?.[1]);
-    const verifiedSenderCohorts=paidSenderCohorts?.reduce((sum,count)=>sum+count,0)===row[3]?paidSenderCohorts:null;
     if(Number.isSafeInteger(rowNumber)&&rowNumber>=2)await storePaidCohorts(sheets,spreadsheetId,gridWidth,rowNumber,timestamp,paidCohortLogins,verifiedSenderCohorts,loadedHeaders(96,102));
   }catch(error){console.warn('WARNING: 入金履歴ありの登録時期別集計を保存できません。 '+safeFetchFailure(error));}
   if(gridWidth>=90){
     try{
       const rowNumber=Number(range.match(/!A(\d+):/)?.[1]);
       if(!Number.isSafeInteger(rowNumber)||rowNumber<2)throw Error('シート8の記録行を確認できません。');
-      const spending=parsePaidMalePointSpending(await ptHtml,date);
-      const savedRange=await storePaidSpending(sheets,spreadsheetId,gridWidth,rowNumber,timestamp,spending,loadedHeaders(90,95));
-      console.log(JSON.stringify({paidSpendingSaved:{timestamp,range:savedRange}}));
+      const spending=gridWidth>=95?paidSpending:parsePaidMalePointSpending(await ptHtml,date);
+      if(spending){
+        const savedRange=await storePaidSpending(sheets,spreadsheetId,gridWidth,rowNumber,timestamp,spending,loadedHeaders(90,95));
+        console.log(JSON.stringify({paidSpendingSaved:{timestamp,range:savedRange}}));
+      }
     }catch(error){console.warn(`WARNING: 有料男性の利用項目別Ptを保存できませんでした。${error.message}`);}
   }
   if(finalSnapshot){

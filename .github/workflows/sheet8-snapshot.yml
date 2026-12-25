@@ -111,6 +111,10 @@ concurrency:
 jobs:
   snapshot:
     if: ${{ !inputs.close_metrics_probe && !inputs.member_login_only && !inputs.sales_goal_forecast_check && inputs.departures_range == '' }}
+    permissions:
+      contents: read
+      actions: write
+      id-token: write
     outputs:
       snapshot_timestamp: ${{ steps.snapshot.outputs.snapshot_timestamp }}
       sales_goal_slot: ${{ steps.sales_goal_slot.outputs.due }}
@@ -160,6 +164,7 @@ jobs:
       - run: node --test scripts/acquisition-code-snapshot.test.mjs scripts/kaidan-report.test.js
       - run: node --test scripts/gross-sales-snapshot.test.mjs scripts/receive-hours.test.mjs
       - run: node --test scripts/close-metrics.test.mjs
+      - run: node --test scripts/sheet8-direct-queue.test.mjs
       - run: node scripts/sync-sheet8.js
         id: snapshot
         if: ${{ !inputs.retention_details_only && !inputs.user_analysis_only && !inputs.new_member_flow_only && !inputs.fetch_diagnostics && !inputs.payment_probe && !inputs.box_unread_probe && inputs.today_registration_probe_date == '' && inputs.registration_hours_range == '' && inputs.deposit_cohort_snapshot == '' }}
@@ -171,6 +176,7 @@ jobs:
           POINT_HISTORY_RANGE: ${{ inputs.point_history_range }}
           GROSS_SALES_RANGE: ${{ inputs.gross_sales_range }}
           FORCE_FULL_COLLECTION: ${{ inputs.full_snapshot }}
+          DC_SHEET8_DIRECT: ${{ github.ref == 'refs/heads/main' }}
           FINAL_PREVIOUS_DAY: ${{ inputs.final_previous_day }}
           DC_CLOSE_ENABLED: ${{ github.ref == 'refs/heads/main' && !inputs.forecast_setup && !inputs.cohort_graph_setup && !inputs.full_snapshot && !inputs.account_activity_only && inputs.receive_history_days == '' && inputs.point_history_range == '' && inputs.gross_sales_range == '' && !inputs.box_activity_charts_only && !inputs.ga4_probe && !inputs.leave_probe }}
           COHORT_GRAPH_SETUP_ONLY: ${{ inputs.cohort_graph_setup }}
@@ -185,6 +191,10 @@ jobs:
           LOG_PASSWORD: ${{ secrets.LOG_PASSWORD }}
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           SPREADSHEET_ID: '1gsDZpoK1WZ4iZN4F8AqCdRw2EJotpixposi8KgIy4gU'
+      - name: Deliver queued snapshots and closing metrics to the DB
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.snapshot.outcome != 'skipped' && !inputs.forecast_setup && !inputs.cohort_graph_setup && !inputs.box_activity_charts_only && !inputs.account_activity_only && !inputs.fetch_diagnostics && !inputs.ga4_probe && !inputs.leave_probe && !inputs.payment_probe }}
+        continue-on-error: true
+        run: node scripts/sheet8-direct-queue.mjs snapshot
       - name: Record user retention and inactivity
         id: user_retention
         if: ${{ !inputs.new_member_flow_only && (inputs.retention_details_only || inputs.user_analysis_only || (!inputs.forecast_setup && !inputs.fetch_diagnostics && !inputs.final_previous_day && !inputs.cohort_graph_setup && !inputs.full_snapshot && inputs.today_registration_probe_date == '' && !inputs.account_activity_only && inputs.receive_history_days == '' && inputs.point_history_range == '' && inputs.gross_sales_range == '' && inputs.registration_hours_range == '' && inputs.deposit_cohort_snapshot == '' && !inputs.box_activity_charts_only && !inputs.box_unread_probe && !inputs.ga4_probe && !inputs.payment_probe && !inputs.leave_probe)) }}

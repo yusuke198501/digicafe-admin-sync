@@ -277,6 +277,7 @@ async function main() {
       }else{
         selected=candidate;
         console.log('Sheet8 DB comparison matched the report values and posting text.');
+        if(mirror.directStamps.has(candidate.observations.current.stamp))console.log('Report current observation verified from the direct DB write.');
       }
     }catch{
       console.warn('::warning::Sheet8 DB comparison unavailable. Using the Sheets result.');

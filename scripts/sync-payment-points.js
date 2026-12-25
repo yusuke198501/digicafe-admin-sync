@@ -2,6 +2,7 @@ import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { google } from 'googleapis';
 import { fetchPaymentSummary } from './payment-points.js';
+import {queueCollectedSheet8} from './sheet8-direct-queue.mjs';
 
 const sheetName = 'シート8';
 const sheetId = 1467610996;
@@ -56,6 +57,7 @@ export async function main() {
   const current = (await sheets.spreadsheets.values.get({ spreadsheetId, range: `'${sheetName}'!A${target.row}:W${target.row}`, valueRenderOption: 'UNFORMATTED_VALUE' })).data.values?.[0];
   if (current?.[0] !== target.timestamp) throw new Error('取得中に対象行が移動しました。書き込みません。');
   const write=paymentWrite({ ...target, previous: current[22] }, points);
+  queueCollectedSheet8('payment',target.timestamp,[[22,points],...(mix?[[89,JSON.stringify(mix)]]:[])]);
   writes.unshift(write);
   const verified=(await sheets.spreadsheets.values.batchUpdate({spreadsheetId,requestBody:{
     data:writes,valueInputOption:'RAW',includeValuesInResponse:true,responseValueRenderOption:'UNFORMATTED_VALUE',
