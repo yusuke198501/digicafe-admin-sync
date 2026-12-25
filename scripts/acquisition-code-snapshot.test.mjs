@@ -2,11 +2,19 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {fetchClickSummary} from './cats-clicks.js';
 import {cohortSalesUrl,parseCohortSales} from './sync-sheet8.js';
-import {acquisitionRegistrationUrl,codeSnapshotCell,collectCodeBilling,parseAcquisitionRegistrations} from './acquisition-code-snapshot.mjs';
+import {acquisitionRegistrationUrl,codeSnapshotCell,collectCodeBilling,enableAcquisitionCodeColumn,enableMonthAgeColumns,parseAcquisitionRegistrations} from './acquisition-code-snapshot.mjs';
 
 const date='2026-12-07';
 const ad={clientId:'8',clientName:'NORG',contentName:'デジカフェ',siteId:'2522',contentId:'8352',partnerId:'42'};
 const response=logs=>async()=>({ok:true,json:async()=>({params:{totalNum:logs.length,logs}})});
+
+test('validates loaded supplemental headers without reading the sheet again',async()=>{
+ const sheets={};
+ assert.equal(await enableAcquisitionCodeColumn(sheets,'id',112,['集客コード別30分実績']),true);
+ assert.equal(await enableAcquisitionCodeColumn(sheets,'id',112,[]),false);
+ assert.equal(await enableMonthAgeColumns(sheets,'id',112,['当月登録者数（年確集計）','当月登録者の年確数']),true);
+ assert.equal(await enableMonthAgeColumns(sheets,'id',112,['当月登録者数（年確集計）']),false);
+});
 
 test('aggregates clicks using the exact catalogue identity without losing the overall count',async()=>{
  const logs=[ad,ad,{...ad,partnerId:'33'},{...ad,siteId:'999999'}];

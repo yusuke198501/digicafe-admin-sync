@@ -26,12 +26,12 @@ export function parseUnreadWindows(data){
  return {aged,recent};
 }
 
-export async function ensureRecentUnreadColumns(sheets,spreadsheetId,width){
+export async function ensureRecentUnreadColumns(sheets,spreadsheetId,width,labels){
  const sheet="'シート8'!";
  const end=recentUnreadStart+recentUnreadHeaders.length;
  const values=sheets.spreadsheets.values;
  if(width>=end){
-  const header=(await values.get({spreadsheetId,range:sheet+`CZ1:${recentUnreadEndColumn}1`})).data.values?.[0]??[];
+  const header=labels??(await values.get({spreadsheetId,range:sheet+`CZ1:${recentUnreadEndColumn}1`})).data.values?.[0]??[];
   if(recentUnreadHeaders.every((label,i)=>header[i]===label))return;
  }
  if(width>recentUnreadStart){
