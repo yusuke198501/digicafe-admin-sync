@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { clickWindows, parseClickCount, fetchClickCount } from './cats-clicks.js';
 import { metricOrZero,acquisitionNote } from './sync-sheet8.js';
+import {parsePaidActivityCount} from './sync-sheet8.js';
 import { readSnapshotIndex, validateSnapshotDestination } from './sync-sheet8.js';
 import { carryForwardZeros } from './sync-sheet8.js';
 import { cohortMailUrl, parseCohortMail } from './sync-sheet8.js';
@@ -18,6 +19,21 @@ test('paid male sales excludes gross and sponsor',()=>{
   assert.deepEqual(parsePayers(html,'2026-10-15'),[34,148710]); assert.throws(()=>parsePayers(html,'2026-10-14'));
 });
 test('member counts fail closed',()=>{assert.equal(parseMembers('抽出件数 3,151 件'),3151); assert.throws(()=>parseMembers('ログイン')); assert.throws(()=>parseMembers('抽出件数 10,000 件'));});
+
+test('recent paid activity requests all 180 inclusive dates and validates the returned period',()=>{
+ const form='<form><input name="sum"><input name="message_sent_start"><input name="payment_start"><input name="payment_end"></form>';
+ const result=memberQuery(form,'2026-01-01','login',{paidWithin180Days:true});
+ assert.equal(result.get('payment_start'),'2025-07-06');
+ assert.equal(result.get('payment_end'),'2026-01-01');
+ assert.equal(result.get('is_paying'),'0');
+ assert.equal(result.get('login_start'),'2026-01-01');
+ const response='<form><input name="sum">'+['payment_start','payment_end','login_start','login_end']
+  .map(name=>`<input name="${name}" value="${result.get(name)}">`).join('')+
+  ['sex','is_paying','is_confirmed_identity'].map(name=>`<input type="radio" checked name="${name}" value="0">`).join('')+
+  '</form>抽出件数 0 件';
+ assert.equal(parsePaidActivityCount(response,result,'login'),0);
+ assert.throws(()=>parsePaidActivityCount(response.replace('2025-07-06','2025-07-07'),result,'login'));
+});
 test('loads the timestamp index and all supplemental headers with one request for a full snapshot',async()=>{
   const range="'シート8'!CA1:DH1";
   const timestamps=[['2026-12-25 23:30:00']];

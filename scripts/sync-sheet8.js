@@ -40,6 +40,7 @@ import {queueCollectedSheet8} from './sheet8-direct-queue.mjs';
 
 const BASE = 'https://log.digicafe.jp/partner/';
 const SHEET = "'シート8'";
+const paidActivityColumns={login:1,message_sent:2};
 const TODAY_BILLING_HEADERS = ['当日登録の当日課金者数','当日登録の当日課金額'];
 const MONTH_BILLING_HEADERS = ['当月登録の当月課金者数','当月登録の当月課金額'];
 const PAID_LOGIN_HEADERS = ["入金履歴あり男性ログイン数（当月登録）","入金履歴あり男性ログイン数（前月登録）","入金履歴あり男性ログイン数（前々月以前の登録）"];
@@ -247,7 +248,7 @@ export function parseMaleReceive(html, date) {
   if (candidates.length !== 1) throw new Error('男性受信のメール総数・人数が一意に取得できません。');
   return candidates[0];
 }
-export function memberQuery(html, date, type) {
+export function memberQuery(html, date, type, {paidWithin180Days=false}={}) {
   const $ = cheerio.load(html);
   const form = $('input[name="sum"]').closest('form');
   if (form.length !== 1 || !form.find('input[name="message_sent_start"]').length) throw new Error('会員検索フォームが変わりました。');
@@ -264,8 +265,46 @@ export function memberQuery(html, date, type) {
   }
   q.set('mode','1'); q.set('sex','0'); q.set('is_paying','1'); q.set('is_confirmed_identity','0');
   q.set(`${type}_start`, date); q.set(`${type}_end`, date);
+  if(paidWithin180Days){
+    if(!form.find('[name="payment_start"]').length||!form.find('[name="payment_end"]').length)
+      throw Error('会員検索に課金期間の指定がありません。');
+    const first=new Date(Date.parse(date+'T00:00:00Z')-179*86_400_000).toISOString().slice(0,10);
+    q.set('is_paying','0');
+    q.set('payment_start',first);
+    q.set('payment_end',date);
+  }
   q.set('sum','この条件で集計');
   return q;
+}
+
+export function parsePaidActivityCount(html,query,type){
+  const $=cheerio.load(html);
+  const form=$('input[name="sum"]').closest('form');
+  const matches=['payment_start','payment_end',`${type}_start`,`${type}_end`]
+    .every(name=>form.find(`input[name="${name}"]`).val()===query.get(name));
+  if(form.length!==1||!matches||!['sex','is_paying','is_confirmed_identity']
+    .every(name=>form.find(`input[name="${name}"]:checked`).val()===query.get(name)))
+    throw Error('180日課金の抽出条件が応答に一致しません。');
+  return parseMembers(html);
+}
+
+async function paidActivityCount(get,form,date,type){
+  const url=new URL('list',BASE);
+  const query=memberQuery(form,date,type,{paidWithin180Days:true});
+  url.search=query;
+  return parsePaidActivityCount(await get(url.href),query,type);
+}
+
+async function recordPaidActivity(get,form,date,stamp){
+  const results=await Promise.allSettled(Object.entries(paidActivityColumns).map(async([type,column])=>{
+    const value=await paidActivityCount(get,await form,date,type);
+    if(jstTimestamp().slice(0,10)!==date)throw Error('対象日が変わりました。');
+    if(!queueCollectedSheet8('paidActivity',stamp,[[column,value]]))throw Error('男性実績を保存できません。');
+    console.log(JSON.stringify({paidActivity180:{stamp,type,value}}));
+  }));
+  if(results.some(result=>result.status==='rejected'))
+    console.warn('::warning title=180日課金の男性実績::一部を取得できませんでした。');
+  return results.every(result=>result.status==='fulfilled');
 }
 // Last-login membership is captured prospectively, rather than reconstructed later.
 export function cohortLoginQuery(html, date, previousMonth = false, paidOnly = false) {
@@ -497,13 +536,27 @@ async function captureCloseMetrics(date, {probe = false, cutoff = Date.parse(dat
     verified: async () => ({values: [parseRegistrationMetrics(await pool.get(registrationUrl(date)), date).ageVerifications]}),
     balance: async () => ({values: parseMalePointBalance(await pool.get(urlFor('login', true)), date)}),
   };
-  const collect = () => Promise.allSettled(closeMetricKeys.map(async key => {
+  const saveStandard = key => async () => {
     const requestStarted = Date.now();
     const observation = {...await reports[key](), observedAt: jstTimestamp()};
     if (!probe && Date.now() >= cutoff) throw Error('締め時刻を過ぎた応答は採用できません。');
     if (!probe) recordCloseMetric(directory, date, key, observation);
     console.log(JSON.stringify({closeMetric: {date, key, ...observation, probe, elapsedMs: Date.now() - requestStarted}}));
-  }));
+  };
+  const includePaidActivity=probe||process.env.DC_SHEET8_DIRECT==='true';
+  const savedPaidTypes=new Set();
+  const savePaid = ([type,column]) => async () => {
+    const value=await paidActivityCount(url=>pool.get(url),form,date,type);
+    if(!probe&&Date.now()>=cutoff)throw Error('締め時刻を過ぎた応答は採用できません。');
+    const stamp=date+' 23:59:59';
+    if(!probe&&!queueCollectedSheet8('paidActivity',stamp,[[column,value]]))throw Error('男性の締め実績を保存できません。');
+    savedPaidTypes.add(type);
+    console.log(JSON.stringify({paidActivity180:{stamp,type,value,observedAt:jstTimestamp(),probe}}));
+  };
+  const collect = () => Promise.allSettled([
+    ...closeMetricKeys.map(saveStandard),
+    ...(includePaidActivity?Object.entries(paidActivityColumns).map(savePaid):[]),
+  ].map(report=>report()));
   const result = await collect();
   if (!probe && Date.now() < cutoff - 12_000) {
     // Keep the earlier observations if a request in the final seconds cannot finish before midnight.
@@ -513,6 +566,7 @@ async function captureCloseMetrics(date, {probe = false, cutoff = Date.parse(dat
   const saved = probe ? null : loadCloseMetrics(directory, date);
   if(saved)queueProtectedClose(date,saved);
   const missing = closeMetricKeys.filter((key, index) => probe ? result[index].status === 'rejected' : !saved?.metrics[key]);
+  if(includePaidActivity&&savedPaidTypes.size!==Object.keys(paidActivityColumns).length)missing.push('paidActivity180');
   if (missing.length) throw Error('締め実績の未取得項目 ' + missing.join(', '));
 }
 
@@ -821,6 +875,8 @@ async function main() {
   },{deadline:start.getTime()+105_000}):Promise.resolve({});
   let clicksByCode=null;
   const [allUsagePt] = await collectMetric('V 有料男性全利用Pt',1,async()=>[parsePaidMaleAllUsagePt(await ptHtml,{iso:date})]);
+  const paidActivity=finalSnapshot||process.env.DC_SHEET8_DIRECT!=='true'?null:
+    recordPaidActivity(partnerGet,formHtml,date,timestamp);
   // This endpoint has no partner navigation/logout link; validate its actual
   // form conditions and summary table instead. Never send credentials to it.
   const [[sent,received,broadcastSent,broadcastReceived],[senders],[logins],[payers,amount],[maleReceived,maleReceivers],[clicks],[registrations,ageVerifications],[currentDau,currentReceived],[priorDau,priorReceived],[currentCohortPayers,currentCohortAmount],[priorCohortPayers,priorCohortAmount],[todayDau,todayReceived]] = await Promise.all([
@@ -875,6 +931,7 @@ async function main() {
   const [boxUnread,unreadWindows,todayBilling,monthBilling,codeBilling,monthAge,codeRegistrations,pointBalance] = await Promise.all([
     unreadPromise,unreadWindowsPromise,todayBillingPromise,monthBillingPromise,codeBillingPromise,monthAgePromise,codeRegistrationsPromise,pointBalancePromise,
   ]);
+  await paidActivity;
   if (!collectionWindowValid(start,new Date())) throw new Error('取得が4分以上経過、または日付が変わりました。追記しません。');
   const snapshot = buildSnapshotRow({timestamp,sent,received,senders,logins,payers,amount,broadcastSent,broadcastReceived,maleReceived,maleReceivers,clicks,registrations,currentDau,currentReceived,currentCohortPayers,currentCohortAmount,priorDau,priorReceived,priorCohortPayers,priorCohortAmount,allUsagePt,paymentPoints,voluntaryLeaves,ageVerifications});
   const row = lateFinal?snapshot:carryForwardZeros(snapshot,previous);
@@ -1053,6 +1110,12 @@ async function run() {
   const time = now.slice(11);
   if (process.argv[2] === '--close-probe') {
     await captureCloseMetrics(now.slice(0,10), {probe: true, cutoff: Date.now() + 90_000});
+    return;
+  }
+  if(process.argv[2]==='--paid-activity-only'){
+    const pool=createPartnerReportPool({account:required('LOG_ACCOUNT'),password:required('LOG_PASSWORD'),size:2});
+    const ok=await recordPaidActivity(url=>pool.get(url),pool.get(new URL('list',BASE).href),now.slice(0,10),now);
+    if(!ok)process.exitCode=1;
     return;
   }
   if (process.env.DC_CLOSE_ENABLED !== 'true' || time < '23:54:00' || time > '23:59:35') {
