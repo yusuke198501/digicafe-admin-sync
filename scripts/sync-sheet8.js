@@ -10,7 +10,7 @@ import {ensureRecentUnreadColumns,recentUnreadEndColumn,recentUnreadStart} from 
 import {refreshBoxUnreadCharts} from './box-unread-charts.mjs';
 import { appendFileSync } from 'node:fs';
 import { refreshGa4Chart } from './ga4-chart.mjs';
-import { recordGa4Snapshot } from './ga4-snapshots.mjs';
+import { fullCollectionDue, recordGa4Snapshot } from './ga4-snapshots.mjs';
 import { collectionPlan } from './snapshot-recovery.mjs';
 import { finalSnapshotTimestamp, isFinalSnapshotRetry, isFinalSnapshotRun, saveFinalSnapshot } from './final-snapshot.mjs';
 import { refreshTodayRegistrationCharts } from './today-registration-charts.mjs';
@@ -33,6 +33,7 @@ import {isReceiveRecoveryTime,parseReceiveHours,parseReplyHours,prepareReceiveHo
 import {collectDailyPoints,pointHistoryDates,pointReportUrl,saveDailyPoints} from './daily-point-spending.mjs';
 import {grossSalesHeader,saveGrossSales} from './gross-sales-snapshot.mjs';
 import { hourlyVoluntaryLeaves, fetchVoluntaryLeaves } from './voluntary-leaves.js';
+import { withSheetsQuotaRetry } from './sheets-quota-retry.mjs';
 
 const BASE = 'https://log.digicafe.jp/partner/';
 const SHEET = "'シート8'";
@@ -40,7 +41,7 @@ const TODAY_BILLING_HEADERS = ['当日登録の当日課金者数','当日登録
 const MONTH_BILLING_HEADERS = ['当月登録の当月課金者数','当月登録の当月課金額'];
 const PAID_LOGIN_HEADERS = ["入金履歴あり男性ログイン数（当月登録）","入金履歴あり男性ログイン数（前月登録）","入金履歴あり男性ログイン数（前々月以前の登録）"];
 const PAID_SENDER_HEADERS = ["入金履歴あり男性送信ユーザー数（当月登録）","入金履歴あり男性送信ユーザー数（前月登録）","入金履歴あり男性送信ユーザー数（前々月以前の登録）"];
-async function storePaidCohorts(sheets,spreadsheetId,width,rowNumber,timestamp,counts,senders) {
+async function storePaidCohorts(sheets,spreadsheetId,width,rowNumber,timestamp,counts,senders,cachedLabels) {
   if(width<96||(!counts.some(Number.isSafeInteger)&&!senders))return;
   const values=sheets.spreadsheets.values;
   const sheetId=1467610996;
@@ -54,8 +55,7 @@ async function storePaidCohorts(sheets,spreadsheetId,width,rowNumber,timestamp,c
     ]}});
   }else{
     if(width<99)throw Error('入金履歴ありのログイン集計列を確認できません。');
-    const header=await values.get({spreadsheetId,range:`${SHEET}!CS1:${width>=102?'CX':'CU'}1`,valueRenderOption:'UNFORMATTED_VALUE'});
-    const labels=header.data.values?.[0]??[];
+    const labels=cachedLabels??(await values.get({spreadsheetId,range:`${SHEET}!CS1:${width>=102?'CX':'CU'}1`,valueRenderOption:'UNFORMATTED_VALUE'})).data.values?.[0]??[];
     if(PAID_LOGIN_HEADERS.some((label,i)=>labels[i]!==label))throw Error('入金履歴ありのログイン集計列の列名が一致しません。');
     if(senders&&width===99){
       try{
@@ -75,9 +75,10 @@ async function storePaidCohorts(sheets,spreadsheetId,width,rowNumber,timestamp,c
   if(stamp.data.values?.[0]?.[0]!==timestamp)throw Error('登録時期別集計の対象行が移動しました。');
   const range=`${SHEET}!CS${rowNumber}:${senderColumns?'CX':'CU'}${rowNumber}`;
   const row=senderColumns?[...counts,...senders]:counts;
-  await values.update({spreadsheetId,range,valueInputOption:'RAW',requestBody:{values:[row]}});
-  const saved=await values.get({spreadsheetId,range,valueRenderOption:'UNFORMATTED_VALUE'});
-  if(row.some((count,i)=>count!==(saved.data.values?.[0]?.[i]??'')))throw Error('登録時期別集計の保存内容が一致しません。');
+  const result=await values.update({spreadsheetId,range,valueInputOption:'RAW',includeValuesInResponse:true,
+    responseValueRenderOption:'UNFORMATTED_VALUE',requestBody:{values:[row]}});
+  const saved=result.data.updatedData?.values??(await values.get({spreadsheetId,range,valueRenderOption:'UNFORMATTED_VALUE'})).data.values;
+  if(row.some((count,i)=>count!==(saved?.[0]?.[i]??'')))throw Error('登録時期別集計の保存内容が一致しません。');
   if(senderColumns)console.log(JSON.stringify({paidSenderCohortsSaved:{timestamp,counts:senders}}));
 }
 export function validateSnapshotDestination(sheets) {
@@ -441,6 +442,17 @@ export async function refreshGraphSnapshotTime(sheets, spreadsheetId, timestamp)
   console.log('グラフの対象日・比較日・時刻を更新: ' + slot(timestamp));
 }
 
+export async function readSnapshotIndex(values,spreadsheetId,headerRange){
+  const range=`${SHEET}!A2:A`;
+  if(!headerRange){
+    const result=await values.get({spreadsheetId,range,valueRenderOption:'UNFORMATTED_VALUE'});
+    return {timestamps:result.data.values??[],headers:undefined};
+  }
+  const result=await values.batchGet({spreadsheetId,ranges:[range,headerRange],valueRenderOption:'UNFORMATTED_VALUE'});
+  const [index,headers]=result.data.valueRanges??[];
+  return {timestamps:index?.values??[],headers:headers?.values?.[0]??[]};
+}
+
 async function main() {
   const start = new Date(), actualTimestamp = jstTimestamp(start);
   const scheduledFinal = isFinalSnapshotRun(actualTimestamp);
@@ -471,8 +483,9 @@ async function main() {
   }
   const sheets = google.sheets({version:'v4',auth:new google.auth.GoogleAuth({credentials:JSON.parse(required('GOOGLE_SERVICE_ACCOUNT_JSON')),scopes:['https://www.googleapis.com/auth/spreadsheets']})});
   const spreadsheetId = required('SPREADSHEET_ID');
+  const retryRead=operation=>withSheetsQuotaRetry(operation,{deadline:start.getTime()+120000,label:'シート8の読み取り'});
   // A:Y positions are fixed by agreement; display labels may be renamed.
-  const metadata = await sheets.spreadsheets.get({spreadsheetId,fields:'sheets(properties(sheetId,title,gridProperties(columnCount)))'});
+  const metadata = await retryRead(()=>sheets.spreadsheets.get({spreadsheetId,fields:'sheets(properties(sheetId,title,gridProperties(columnCount)))'}));
   validateSnapshotDestination(metadata.data.sheets);
   if(process.env.GROSS_SALES_RANGE){
     const dates=pointHistoryDates(process.env.GROSS_SALES_RANGE,actualTimestamp.slice(0,10));
@@ -509,7 +522,7 @@ async function main() {
   }
   const mailUrl = new URL('mailnum_uf', BASE);
   mailUrl.search = new URLSearchParams({sex:'1',sort:'times',mail_start:date,mail_end:date,created_at_start:date,created_at_end:date,folder_rcv_source:'point',account_scope:'all',sum:'集計'});
-  const retryReceive=operation=>withReceiveQuotaRetry(operation,{deadline:start.getTime()+285000});
+  const retryReceive=operation=>withReceiveQuotaRetry(operation,{deadline:start.getTime()+285000,label:'時間帯別受信'});
   const recoverReceive=async()=>{
     let pool;
     const result=await repairReceiveHours({
@@ -578,16 +591,25 @@ async function main() {
   }
   if(process.env.BOX_ACTIVITY_CHARTS_ONLY==='true'){await refreshBoxActivityCharts(sheets,spreadsheetId);console.log('BOX activity charts refreshed: no snapshot appended.');return;}
   if(process.env.COHORT_GRAPH_SETUP_ONLY==='true'){await refreshCohortLoginCharts(sheets,spreadsheetId);console.log('Graph setup only: no snapshot was appended.');return;}
-  if (finalSnapshot) {
-    const currentGa4 = await ga4OrBlank();
-    if (Number.isSafeInteger(currentGa4)) await recordGa4Snapshot(sheets,spreadsheetId,actualTimestamp,currentGa4);
+  const ga4AtClose=finalSnapshot?ga4OrBlank():null;
+  async function saveGa4AtClose(){
+    const count=await ga4AtClose;
+    if(!Number.isSafeInteger(count))return;
+    try{await recordGa4Snapshot(sheets,spreadsheetId,actualTimestamp,count);}
+    catch{console.warn('WARNING: 締め処理中のGA4を保存できませんでした。');}
   }
-  const timestamps = (await sheets.spreadsheets.values.get({spreadsheetId,range:`${SHEET}!A2:A`})).data.values ?? [];
+  const gridWidth=metadata.data.sheets.find(s=>s.properties?.sheetId===1467610996).properties.gridProperties.columnCount;
+  const headerEnd=gridWidth>=112?recentUnreadEndColumn:gridWidth>=103?'CY':gridWidth>=82?'CD':'CB';
+  const headerRange=gridWidth>=80?`${SHEET}!CA1:${headerEnd}1`:null;
+  const force=process.env.FORCE_FULL_COLLECTION==='true';
+  const preloadHeaders=finalSnapshot||force||fullCollectionDue(timestamp);
+  const {timestamps,headers}=await retryRead(()=>readSnapshotIndex(sheets.spreadsheets.values,spreadsheetId,preloadHeaders?headerRange:null));
   if (lateFinal && timestamps.some(([stamp]) => stamp === timestamp)) {
     console.log('前日の締め記録は取得済みです。');
+    await saveGa4AtClose();
     return;
   }
-  const plan=collectionPlan(timestamp,timestamps,{finalSnapshot,force:process.env.FORCE_FULL_COLLECTION==='true'});
+  const plan=collectionPlan(timestamp,timestamps,{finalSnapshot,force});
   if(plan.recovery) console.log(`::warning::Snapshot recovery: last saved ${plan.previous??'none'}; saving actual current time ${timestamp}.`);
   if (!plan.full) {
     try{
@@ -602,23 +624,26 @@ async function main() {
     }
     return;
   }
-  const gridWidth=metadata.data.sheets.find(s=>s.properties?.sheetId===1467610996).properties.gridProperties.columnCount;
-  const billingHeaders=gridWidth<80?[]:(await sheets.spreadsheets.values.get({spreadsheetId,range:`${SHEET}!CA1:${gridWidth>=103?'CY':gridWidth>=82?'CD':'CB'}1`,valueRenderOption:'UNFORMATTED_VALUE'}).catch(()=>null))?.data.values?.[0]??[];
+  const billingHeaders=headers??(headerRange?(await retryRead(()=>sheets.spreadsheets.values.get({
+    spreadsheetId,range:headerRange,valueRenderOption:'UNFORMATTED_VALUE',
+  }))).data.values?.[0]??[]:[]);
+  const lastLoadedColumn=gridWidth>=112?112:gridWidth>=103?103:0;
+  const loadedHeaders=(start,end)=>end<=lastLoadedColumn?billingHeaders.slice(start-78,end-78):undefined;
   const todayBillingEnabled=TODAY_BILLING_HEADERS.every((label,i)=>billingHeaders[i]===label);
   const monthBillingEnabled=todayBillingEnabled&&MONTH_BILLING_HEADERS.every((label,i)=>billingHeaders[i+2]===label);
   if (!finalSnapshot && timestamps.slice(-100).some(r => slot(String(r[0])) === slot(timestamp))) { await refreshCohortLoginCharts(sheets,spreadsheetId); await refreshGa4Chart(sheets,spreadsheetId); console.log('SKIPPED: snapshot for this 5-minute slot exists; charts refreshed'); return; }
-  const codeSnapshotEnabled=monthBillingEnabled&&await enableAcquisitionCodeColumn(sheets,spreadsheetId,gridWidth).catch(()=>{
+  const codeSnapshotEnabled=monthBillingEnabled&&await enableAcquisitionCodeColumn(sheets,spreadsheetId,gridWidth,loadedHeaders(82,83)).catch(()=>{
     console.warn('WARNING: 集客コード別30分実績の列を確認できません。');return false;
   });
-  const monthAgeEnabled=codeSnapshotEnabled&&await enableMonthAgeColumns(sheets,spreadsheetId,Math.max(83,gridWidth)).catch(()=>{
+  const monthAgeEnabled=codeSnapshotEnabled&&await enableMonthAgeColumns(sheets,spreadsheetId,Math.max(83,gridWidth),loadedHeaders(83,85)).catch(()=>{
     console.warn('WARNING: 当月登録者の年確列を確認できません。');return false;
   });
   let previous;
-  for (let i=timestamps.length-1;i>=0;i--) {
+  for (let i=lateFinal?-1:timestamps.length-1;i>=0;i--) {
     const candidate = String(timestamps[i][0]);
     if (!slot(candidate) || candidate >= timestamp) continue;
     if (candidate.slice(0,10) === date) {
-      previous = (await sheets.spreadsheets.values.get({spreadsheetId,range:`${SHEET}!A${i+2}:AS${i+2}`,valueRenderOption:'UNFORMATTED_VALUE'})).data.values?.[0];
+      previous = (await retryRead(()=>sheets.spreadsheets.values.get({spreadsheetId,range:`${SHEET}!A${i+2}:AS${i+2}`,valueRenderOption:'UNFORMATTED_VALUE'}))).data.values?.[0];
     }
     break;
   }
@@ -805,7 +830,7 @@ async function main() {
       none:available('none'),yahoo:available('yahoo')}}));
   }
   if(monthAgeEnabled)row.push(...monthAge);
-  const pointActivityEnabled=monthAgeEnabled&&await enablePointActivityColumns(sheets,spreadsheetId,Math.max(85,gridWidth)).catch(()=>{
+  const pointActivityEnabled=monthAgeEnabled&&await enablePointActivityColumns(sheets,spreadsheetId,Math.max(85,gridWidth),loadedHeaders(85,87)).catch(()=>{
     console.warn('WARNING: ポイント分析の書き込み列を確認できません。');
     return false;
   });
@@ -814,7 +839,7 @@ async function main() {
     catch { console.warn('WARNING: 男性ログイン付与Ptと消費Ptは未取得です。'); row.push('',''); }
   }
   // Balance is a current stock. The next-day final run cannot restore the previous 23:59 balance.
-  const pointBalanceEnabled=pointActivityEnabled&&!finalSnapshot&&await enablePointBalanceColumns(sheets,spreadsheetId,Math.max(87,gridWidth)).catch(()=>{
+  const pointBalanceEnabled=pointActivityEnabled&&!finalSnapshot&&await enablePointBalanceColumns(sheets,spreadsheetId,Math.max(87,gridWidth),loadedHeaders(87,89)).catch(()=>{
     console.warn('WARNING: 男性保有Ptの書き込み列を確認できません。');
     return false;
   });
@@ -830,7 +855,7 @@ async function main() {
   let appendRecentUnread=false;
   if(!finalSnapshot&&unreadWindows.recent.some(Number.isSafeInteger)){
     try{
-      await ensureRecentUnreadColumns(sheets,spreadsheetId,gridWidth);
+      await ensureRecentUnreadColumns(sheets,spreadsheetId,gridWidth,loadedHeaders(103,112));
       values=[...values,...Array(recentUnreadStart-values.length).fill(null),...unreadWindows.recent];
       endColumn=recentUnreadEndColumn;
       appendRecentUnread=true;
@@ -867,14 +892,14 @@ async function main() {
   try{
     const rowNumber=Number(range.match(/!A(\d+):/)?.[1]);
     const verifiedSenderCohorts=paidSenderCohorts?.reduce((sum,count)=>sum+count,0)===row[3]?paidSenderCohorts:null;
-    if(Number.isSafeInteger(rowNumber)&&rowNumber>=2)await storePaidCohorts(sheets,spreadsheetId,gridWidth,rowNumber,timestamp,paidCohortLogins,verifiedSenderCohorts);
+    if(Number.isSafeInteger(rowNumber)&&rowNumber>=2)await storePaidCohorts(sheets,spreadsheetId,gridWidth,rowNumber,timestamp,paidCohortLogins,verifiedSenderCohorts,loadedHeaders(96,102));
   }catch(error){console.warn('WARNING: 入金履歴ありの登録時期別集計を保存できません。 '+safeFetchFailure(error));}
   if(gridWidth>=90){
     try{
       const rowNumber=Number(range.match(/!A(\d+):/)?.[1]);
       if(!Number.isSafeInteger(rowNumber)||rowNumber<2)throw Error('シート8の記録行を確認できません。');
       const spending=parsePaidMalePointSpending(await ptHtml,date);
-      const savedRange=await storePaidSpending(sheets,spreadsheetId,gridWidth,rowNumber,timestamp,spending);
+      const savedRange=await storePaidSpending(sheets,spreadsheetId,gridWidth,rowNumber,timestamp,spending,loadedHeaders(90,95));
       console.log(JSON.stringify({paidSpendingSaved:{timestamp,range:savedRange}}));
     }catch(error){console.warn(`WARNING: 有料男性の利用項目別Ptを保存できませんでした。${error.message}`);}
   }
@@ -909,7 +934,8 @@ async function main() {
     const rowIndex=Number(range.match(/!A(\d+):/)?.[1])-1;
     if(Number.isSafeInteger(rowIndex)&&rowIndex>=1)await sheets.spreadsheets.batchUpdate({spreadsheetId,requestBody:{requests:[{updateCells:{start:{sheetId:1467610996,rowIndex,columnIndex:0},rows:[{values:[{note:acquisitionNote(timestamp,acquisition)}]}],fields:'note'}}]}});
   }catch{console.warn('WARNING: 取得状況メモの追記に失敗。実行ログを確認してください。記録値は保存済みです。');}
-  if (Number.isSafeInteger(ga4ActiveUsers)) await recordGa4Snapshot(sheets,spreadsheetId,timestamp,ga4ActiveUsers);
+  if (finalSnapshot) await saveGa4AtClose();
+  else if (Number.isSafeInteger(ga4ActiveUsers)) await recordGa4Snapshot(sheets,spreadsheetId,timestamp,ga4ActiveUsers);
   if (!finalSnapshot) await refreshGraphSnapshotTime(sheets,spreadsheetId,timestamp);
   try { await refreshCohortLoginCharts(sheets,spreadsheetId); } catch { console.warn('WARNING: 登録月別ログイン数のグラフ設定を次回に持ち越します。記録は完了しています。'); }
   try { await refreshBoxActivityCharts(sheets,spreadsheetId); } catch { console.warn('WARNING: BOX送受信数のグラフ系列確認は次回に持ち越します。'); }

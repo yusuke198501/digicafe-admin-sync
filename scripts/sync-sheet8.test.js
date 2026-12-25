@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { clickWindows, parseClickCount, fetchClickCount } from './cats-clicks.js';
 import { metricOrZero,acquisitionNote } from './sync-sheet8.js';
-import { validateSnapshotDestination } from './sync-sheet8.js';
+import { readSnapshotIndex, validateSnapshotDestination } from './sync-sheet8.js';
 import { carryForwardZeros } from './sync-sheet8.js';
 import { cohortMailUrl, parseCohortMail } from './sync-sheet8.js';
 import { registrationUrl, parseRegistrations } from './sync-sheet8.js';
@@ -18,6 +18,26 @@ test('paid male sales excludes gross and sponsor',()=>{
   assert.deepEqual(parsePayers(html,'2026-10-15'),[34,148710]); assert.throws(()=>parsePayers(html,'2026-10-14'));
 });
 test('member counts fail closed',()=>{assert.equal(parseMembers('抽出件数 3,151 件'),3151); assert.throws(()=>parseMembers('ログイン')); assert.throws(()=>parseMembers('抽出件数 10,000 件'));});
+test('loads the timestamp index and all supplemental headers with one request for a full snapshot',async()=>{
+  const range="'シート8'!CA1:DH1";
+  const timestamps=[['2026-12-25 23:30:00']];
+  const labels=['当日登録の当日課金者数','当日登録の当日課金額'];
+  const calls=[];
+  const values={
+    batchGet:async request=>{
+      calls.push(request.ranges);
+      return {data:{valueRanges:[{values:timestamps},{values:[labels]}]}};
+    },
+    get:async request=>{
+      calls.push([request.range]);
+      return {data:{values:timestamps}};
+    },
+  };
+  assert.deepEqual(await readSnapshotIndex(values,'id',range),{timestamps,headers:labels});
+  assert.deepEqual(calls,[["'シート8'!A2:A",range]]);
+  assert.deepEqual(await readSnapshotIndex(values,'id',null),{timestamps,headers:undefined});
+  assert.deepEqual(calls.at(-1),["'シート8'!A2:A"]);
+});
 test('paid male sender cohorts partition the same complete report across the new year',()=>{
   const date='2027-01-02';
   const form=`<form><input name="sum"><input name="sex" type="radio" value="0" checked>

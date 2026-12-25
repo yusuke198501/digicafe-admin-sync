@@ -137,21 +137,7 @@ export function receiveReportUrl(url,day){
  return request.href;
 }
 
-export async function withReceiveQuotaRetry(operation,{
- deadline=Infinity,now=Date.now,wait=ms=>new Promise(resolve=>setTimeout(resolve,ms)),log=console.warn,
-}={}){
- try{return await operation();}
- catch(error){
-  if(Number(error?.response?.status??error?.code)!==429)throw error;
-  const headers=error?.response?.headers;
-  const retryAfter=Number(headers?.get?.('retry-after')??headers?.['retry-after'])||0;
-  const delay=Math.max(65_000,retryAfter*1000);
-  if(now()+delay+5000>=deadline)throw error;
-  log(`時間帯別受信: Sheets HTTP 429。 ${delay/1000} 秒後に再取得します。`);
-  await wait(delay);
-  return operation();
- }
-}
+export {withSheetsQuotaRetry as withReceiveQuotaRetry} from './sheets-quota-retry.mjs';
 
 export async function repairReceiveHours({sheets,spreadsheetId,metadata,timestamp,fetchReport,retry}){
  const destination=await retry(()=>prepareReceiveHours(sheets,spreadsheetId,metadata));

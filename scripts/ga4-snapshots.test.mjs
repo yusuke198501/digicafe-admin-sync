@@ -16,3 +16,16 @@ test('GA4-only records retain zero, touch only their own sheet, and verify readb
   sheets.spreadsheets.values.get=async()=>({data:{values:[['2026-11-03 18:05:00']]}});
   assert.equal(await recordGa4Snapshot(sheets,'id','2026-11-03 18:09:00',12),false);assert.equal(writes,1);
 });
+
+test('uses the append response to verify GA4 without a separate read',async()=>{
+ let reads=0;
+ const sheets={spreadsheets:{values:{
+  get:async()=>{reads++;return {data:{values:[]}};},
+  append:async request=>{
+   assert.equal(request.includeValuesInResponse,true);
+   return {data:{updates:{updatedRange:"'_GA4_5分'!A2:B2",updatedData:{values:request.requestBody.values}}}};
+  },
+ }}};
+ assert.equal(await recordGa4Snapshot(sheets,'id','2026-11-03 18:05:35',23),true);
+ assert.equal(reads,1);
+});

@@ -8,6 +8,7 @@ import {pointReportUrl} from './daily-point-spending.mjs';
 import {parseGrossSales,parseSponsorSales} from './gross-sales-report.js';
 import {fetchDepositLedger} from './payment-points.js';
 import {leaveUrl,parseMaleDepartureRows} from './voluntary-leaves.js';
+import {withSheetsQuotaRetry} from './sheets-quota-retry.mjs';
 
 const title='_登録時期別入金';
 const headers=['取得日時','新規入金額','既存入金額','スポンサー決済額','当月登録入金額','前月登録入金額','当月登録入金者数','前月登録入金者数','既存入金者数'];
@@ -117,7 +118,9 @@ async function saveRows(records){
  const spreadsheetId=process.env.SPREADSHEET_ID;
  const auth=new google.auth.GoogleAuth({credentials:JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON),scopes:['https://www.googleapis.com/auth/spreadsheets']});
  const sheets=google.sheets({version:'v4',auth}).spreadsheets;
- const metadata=(await sheets.get({spreadsheetId,fields:'sheets.properties(title,sheetId,gridProperties(columnCount))'})).data;
+ const deadline=Date.now()+90_000;
+ const retryRead=operation=>withSheetsQuotaRetry(operation,{deadline,label:'登録時期別入金の読み取り'});
+ const metadata=(await retryRead(()=>sheets.get({spreadsheetId,fields:'sheets.properties(title,sheetId,gridProperties(columnCount))'}))).data;
  const prefix="'"+title+"'!";
  const tab=metadata.sheets?.find(tab=>tab.properties.title===title)?.properties;
  if(!tab){
@@ -129,7 +132,7 @@ async function saveRows(records){
    {appendDimension:{sheetId:tab.sheetId,dimension:'COLUMNS',length:headers.length-tab.gridProperties.columnCount}},
   ]}});
  }
- const rows=(await sheets.values.get({spreadsheetId,range:prefix+'A1:I',valueRenderOption:'UNFORMATTED_VALUE'})).data.values??[];
+ const rows=(await retryRead(()=>sheets.values.get({spreadsheetId,range:prefix+'A1:I',valueRenderOption:'UNFORMATTED_VALUE'}))).data.values??[];
  if(rows.length&&headers.some((header,i)=>header!==rows[0]?.[i]&&
   (i<3||rows.some(row=>row[i]!==undefined&&row[i]!==''))))throw Error('登録時期別入金の保存先が一致しません。');
  if(headers.some((header,i)=>header!==rows[0]?.[i]))await sheets.values.update({spreadsheetId,range:prefix+'A1:I1',valueInputOption:'RAW',requestBody:{values:[headers]}});

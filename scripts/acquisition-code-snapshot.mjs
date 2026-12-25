@@ -24,11 +24,11 @@ export function parseAcquisitionRegistrations(html,date){
  }));
 }
 
-export async function enableMonthAgeColumns(sheets,spreadsheetId,width){
+export async function enableMonthAgeColumns(sheets,spreadsheetId,width,labels){
  const sheetId=1467610996;
  if(width>=85){
-  const result=await sheets.spreadsheets.values.get({spreadsheetId,range:"'シート8'!CF1:CG1",valueRenderOption:'UNFORMATTED_VALUE'});
-  return MONTH_AGE_HEADERS.every((label,i)=>result.data.values?.[0]?.[i]===label);
+  const columns=labels??(await sheets.spreadsheets.values.get({spreadsheetId,range:"'シート8'!CF1:CG1",valueRenderOption:'UNFORMATTED_VALUE'})).data.values?.[0]??[];
+  return MONTH_AGE_HEADERS.every((label,i)=>columns[i]===label);
  }
  if(width!==83)return false;
  await sheets.spreadsheets.batchUpdate({spreadsheetId,requestBody:{requests:[
@@ -38,12 +38,12 @@ export async function enableMonthAgeColumns(sheets,spreadsheetId,width){
  return true;
 }
 
-export async function enableAcquisitionCodeColumn(sheets,spreadsheetId,width){
+export async function enableAcquisitionCodeColumn(sheets,spreadsheetId,width,labels){
  if(width<82)return false;
  const sheetId=1467610996,title="'シート8'";
  if(width>=83){
-  const result=await sheets.spreadsheets.values.get({spreadsheetId,range:`${title}!CE1`,valueRenderOption:'UNFORMATTED_VALUE'});
-  return result.data.values?.[0]?.[0]===CODE_SNAPSHOT_HEADER;
+  const columns=labels??(await sheets.spreadsheets.values.get({spreadsheetId,range:`${title}!CE1`,valueRenderOption:'UNFORMATTED_VALUE'})).data.values?.[0]??[];
+  return columns[0]===CODE_SNAPSHOT_HEADER;
  }
  await sheets.spreadsheets.batchUpdate({spreadsheetId,requestBody:{requests:[
   {appendDimension:{sheetId,dimension:'COLUMNS',length:1}},
