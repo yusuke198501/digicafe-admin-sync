@@ -6,6 +6,10 @@ export function finalSnapshotTimestamp(now) {
 export function isFinalSnapshotRun(now) {
   return now.slice(11,13)==='00' && Number(now.slice(14,16))>=10 && Number(now.slice(14,16))<15;
 }
+export function isFinalSnapshotRetry(now) {
+  const minute=Number(now.slice(14,16));
+  return now.slice(11,13)==='00' && minute>=15 && minute<30;
+}
 export async function saveFinalSnapshot(sheets,spreadsheetId,timestamps,row) {
   const exact=timestamps.findIndex(r=>String(r[0])===row[0]);
   const next=timestamps.findIndex(r=>String(r[0])>row[0]);

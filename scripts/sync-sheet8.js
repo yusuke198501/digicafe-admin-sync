@@ -12,7 +12,7 @@ import { appendFileSync } from 'node:fs';
 import { refreshGa4Chart } from './ga4-chart.mjs';
 import { recordGa4Snapshot } from './ga4-snapshots.mjs';
 import { collectionPlan } from './snapshot-recovery.mjs';
-import { finalSnapshotTimestamp, isFinalSnapshotRun, saveFinalSnapshot } from './final-snapshot.mjs';
+import { finalSnapshotTimestamp, isFinalSnapshotRetry, isFinalSnapshotRun, saveFinalSnapshot } from './final-snapshot.mjs';
 import { refreshTodayRegistrationCharts } from './today-registration-charts.mjs';
 import { refreshCohortLoginCharts } from './cohort-login-charts.mjs';
 import { fetchGa4Realtime, ga4OrBlank } from './ga4-realtime.mjs';
@@ -443,7 +443,10 @@ export async function refreshGraphSnapshotTime(sheets, spreadsheetId, timestamp)
 
 async function main() {
   const start = new Date(), actualTimestamp = jstTimestamp(start);
-  const finalSnapshot = process.env.FINAL_PREVIOUS_DAY === 'true' || isFinalSnapshotRun(actualTimestamp);
+  const scheduledFinal = isFinalSnapshotRun(actualTimestamp);
+  const retryFinal = isFinalSnapshotRetry(actualTimestamp);
+  const finalSnapshot = process.env.FINAL_PREVIOUS_DAY === 'true' || scheduledFinal || retryFinal;
+  const lateFinal = finalSnapshot && !scheduledFinal;
   const timestamp = finalSnapshot ? finalSnapshotTimestamp(actualTimestamp) : actualTimestamp, date = timestamp.slice(0,10);
   if (process.env.LEAVE_PROBE_ONLY === 'true') {
     console.log(JSON.stringify({leaveProbe:{timestamp,count:await fetchVoluntaryLeaves(timestamp)}}));
@@ -580,6 +583,10 @@ async function main() {
     if (Number.isSafeInteger(currentGa4)) await recordGa4Snapshot(sheets,spreadsheetId,actualTimestamp,currentGa4);
   }
   const timestamps = (await sheets.spreadsheets.values.get({spreadsheetId,range:`${SHEET}!A2:A`})).data.values ?? [];
+  if (lateFinal && timestamps.some(([stamp]) => stamp === timestamp)) {
+    console.log('前日の締め記録は取得済みです。');
+    return;
+  }
   const plan=collectionPlan(timestamp,timestamps,{finalSnapshot,force:process.env.FORCE_FULL_COLLECTION==='true'});
   if(plan.recovery) console.log(`::warning::Snapshot recovery: last saved ${plan.previous??'none'}; saving actual current time ${timestamp}.`);
   if (!plan.full) {
@@ -617,15 +624,19 @@ async function main() {
   }
   const ga4Promise = finalSnapshot ? Promise.resolve('') : ga4OrBlank();
   const paymentPromise = process.env.PAYMENT_POINTS_EXTERNAL === 'true' ? Promise.resolve([0]) : metricOrZero('W 入金ポイント',1,async()=>[await fetchPaymentPoints(timestamp,process.env.ADMIN_DIGICAFE_USERNAME,process.env.ADMIN_DIGICAFE_PASSWORD)]);
-  const leavePromise = metricOrZero('X 男性自主退会数（毎時）',1,async()=>[await (finalSnapshot ? fetchVoluntaryLeaves(timestamp) : hourlyVoluntaryLeaves(sheets,spreadsheetId,timestamp))]);
+  const leavePromise = lateFinal?fetchVoluntaryLeaves(timestamp).then(value=>[value]).catch(()=>['']):
+    metricOrZero('X 男性自主退会数（毎時）',1,async()=>[await (finalSnapshot ? fetchVoluntaryLeaves(timestamp) : hourlyVoluntaryLeaves(sheets,spreadsheetId,timestamp))]);
   const acquisition=[];
-  const collectMetric=(label,width,collect)=>metricOrZero(label,width,async()=>{
+  const readMetric=async(label,width,collect)=>{
     try{
       const values=await collect();
       if(!Array.isArray(values)||values.length!==width||values.some(v=>!Number.isSafeInteger(v)||v<0))throw Error();
       acquisition.push({metric:label,status:'fresh',values});return values;
     }catch(error){acquisition.push({metric:label,status:'failed',reason:safeFetchFailure(error)});throw error;}
-  });
+  };
+  const collectMetric=(label,width,collect)=>lateFinal?
+    readMetric(label,width,collect).catch(()=>Array(width).fill('')):
+    metricOrZero(label,width,()=>readMetric(label,width,collect));
   const pool=createPartnerReportPool({account:required('LOG_ACCOUNT'),password:required('LOG_PASSWORD'),deadline:start.getTime()+225000});
   const partnerGet=url=>pool.get(url);
   const pointBalancePromise=finalSnapshot?Promise.resolve(['','']):partnerGet(new URL('list',BASE).href).then(async form=>{
@@ -666,15 +677,16 @@ async function main() {
   // Share the existing female report request; no additional heavy aggregation.
   const mailHtml = partnerGet(mailUrl.href);
   mailHtml.catch(() => {});
-  const formHtml = partnerGet(new URL('list', BASE).href).catch(()=>null);
-  const cohortLoginPromise = Promise.all([false,true,'existing','existingPaid'].map((prior,i) => cohortLoginOrBlank(async()=>{
+  const formHtml = lateFinal?Promise.resolve(null):partnerGet(new URL('list', BASE).href).catch(()=>null);
+  // A later member search only reflects the latest login and send dates.
+  const cohortLoginPromise = lateFinal?Promise.resolve(['','','','']):Promise.all([false,true,'existing','existingPaid'].map((prior,i) => cohortLoginOrBlank(async()=>{
     const html = await formHtml;
     if (!html) throw new Error();
     const url = new URL('list',BASE);
     url.search = typeof prior==='string' ? existingCohortLoginQuery(html,date,prior==='existingPaid') : cohortLoginQuery(html,date,prior);
     return parseMembers(await partnerGet(url.href));
   },message=>console.warn(message),result=>acquisition.push({metric:['AB 当月登録ログイン','AC 2ヶ月目登録ログイン','AD 既存登録ログイン','AE 入金済既存ログイン'][i],...result}))));
-  const paidCohortLoginPromise=gridWidth>=96?Promise.all([false,true].map((previousMonth,i)=>cohortLoginOrBlank(async()=>{
+  const paidCohortLoginPromise=!lateFinal&&gridWidth>=96?Promise.all([false,true].map((previousMonth,i)=>cohortLoginOrBlank(async()=>{
     const html=await formHtml;
     if(!html)throw Error('会員検索フォームがありません。');
     const url=new URL('list',BASE);
@@ -714,8 +726,8 @@ async function main() {
   // form conditions and summary table instead. Never send credentials to it.
   const [[sent,received,broadcastSent,broadcastReceived],[senders],[logins],[payers,amount],[maleReceived,maleReceivers],[clicks],[registrations,ageVerifications],[currentDau,currentReceived],[priorDau,priorReceived],[currentCohortPayers,currentCohortAmount],[priorCohortPayers,priorCohortAmount],[todayDau,todayReceived]] = await Promise.all([
     collectMetric('B/C/H/I 送受信・同報',4,async()=>parseInteractions(await mailHtml)),
-    collectMetric('D 送信ユーザー数',1,()=>memberCount('message_sent')),
-    collectMetric('E ログイン数',1,()=>memberCount('login')),
+    lateFinal?['']:collectMetric('D 送信ユーザー数',1,()=>memberCount('message_sent')),
+    lateFinal?['']:collectMetric('E ログイン数',1,()=>memberCount('login')),
     collectMetric('F/G 入金者数・入金額',2,async()=>parsePayers(await ptHtml,date)),
     collectMetric('J/K 男性メール受信数・人数',2,async()=>{
       const response = await publicGet(maleReceiveUrl(date),'male received report');
@@ -746,7 +758,7 @@ async function main() {
   let cohortLogins = await cohortLoginPromise;
   // Keep the fresh existing-payer count before the legacy cohort row can carry it forward.
   const paidCohortLogins=[...await paidCohortLoginPromise,cohortLogins[3]];
-  if(cohortLogins.some(v=>!Number.isSafeInteger(v)||v<0)) {
+  if(!lateFinal&&cohortLogins.some(v=>!Number.isSafeInteger(v)||v<0)) {
     let history=previous?[[previous[0],previous[27],previous[28],previous[29],previous[30]]]:[];
     const eligible=timestamps.map((r,i)=>({stamp:String(r[0]),i})).filter(r=>slot(r.stamp)&&r.stamp.slice(0,10)===date&&r.stamp<timestamp);
     if(eligible.length)try{
@@ -756,7 +768,7 @@ async function main() {
     }catch{console.warn('WARNING: 登録月別ログイン数の過去値読込に失敗。確認済みの直前行のみ使用します。');}
     cohortLogins=carryForwardCohortLogins(cohortLogins,history,timestamp);
   }
-  const codeRegistrationsPromise=codeSnapshotEnabled?partnerGet(acquisitionRegistrationUrl(date))
+  const codeRegistrationsPromise=codeSnapshotEnabled&&!lateFinal?partnerGet(acquisitionRegistrationUrl(date))
     .then(html=>parseAcquisitionRegistrations(html,date)).catch(error=>{
       console.warn('WARNING: 集客コード別の登録数・年確数を取得できません。 '+safeFetchFailure(error));
       return {};
@@ -765,17 +777,25 @@ async function main() {
     unreadPromise,unreadWindowsPromise,todayBillingPromise,monthBillingPromise,codeBillingPromise,monthAgePromise,codeRegistrationsPromise,pointBalancePromise,
   ]);
   if (!collectionWindowValid(start,new Date())) throw new Error('取得が4分以上経過、または日付が変わりました。追記しません。');
-  const row = carryForwardZeros(buildSnapshotRow({timestamp,sent,received,senders,logins,payers,amount,broadcastSent,broadcastReceived,maleReceived,maleReceivers,clicks,registrations,currentDau,currentReceived,currentCohortPayers,currentCohortAmount,priorDau,priorReceived,priorCohortPayers,priorCohortAmount,allUsagePt,paymentPoints,voluntaryLeaves,ageVerifications}),previous);
+  const snapshot = buildSnapshotRow({timestamp,sent,received,senders,logins,payers,amount,broadcastSent,broadcastReceived,maleReceived,maleReceivers,clicks,registrations,currentDau,currentReceived,currentCohortPayers,currentCohortAmount,priorDau,priorReceived,priorCohortPayers,priorCohortAmount,allUsagePt,paymentPoints,voluntaryLeaves,ageVerifications});
+  const row = lateFinal?snapshot:carryForwardZeros(snapshot,previous);
+  if(lateFinal){
+    if(process.env.PAYMENT_POINTS_EXTERNAL==='true')row[22]='';
+    // Cohort verification status may change after registration day.
+    row[24]='';
+  }
   // Realtime is not cumulative: preserve genuine zero and never copy stale values.
   row.push(ga4ActiveUsers);
   // Apply the existing same-day zero fallback only to AA, never to realtime GA4.
-  row.push(carryForwardZeros([...row.slice(0,25),0,allReceived],previous)[26]);
+  row.push(lateFinal?allReceived:carryForwardZeros([...row.slice(0,25),0,allReceived],previous)[26]);
   // AB:AD use all males; AE uses the paid-male scope of E. Keep real zero in all four.
   row.push(...cohortLogins);
   // Same-day cumulative fallback matches the existing N/O cohort metrics.
   row.push(todayDau,todayReceived);
-  const todayPair = carryForwardZeros([timestamp,...Array(30).fill(''),todayDau,todayReceived],previous);
-  row[31]=todayPair[31]; row[32]=todayPair[32];
+  if(!lateFinal){
+    const todayPair = carryForwardZeros([timestamp,...Array(30).fill(''),todayDau,todayReceived],previous);
+    row[31]=todayPair[31]; row[32]=todayPair[32];
+  }
   row.push(...boxUnread,...unreadWindows.aged,...todayBilling,...monthBilling);
   if(codeSnapshotEnabled){
     row.push(codeSnapshotCell(clicksByCode,codeBilling,codeRegistrations));
@@ -802,6 +822,7 @@ async function main() {
   let gross;
   try{gross=parseGrossSales(await ptHtml,{iso:date});}
   catch(error){console.warn('WARNING: グロス売上は未取得です。 '+safeFetchFailure(error));}
+  if(lateFinal&&gross===undefined)throw Error('グロス売上を確認できないため、締めの補完を見送ります。');
   const appendGross=gross!==undefined&&billingHeaders[24]===grossSalesHeader;
   // Null cells are skipped by Sheets updates, preserving separately collected metrics.
   let values=appendGross?[...row,...Array(102-row.length).fill(null),gross]:row;
