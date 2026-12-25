@@ -1112,12 +1112,6 @@ async function run() {
     await captureCloseMetrics(now.slice(0,10), {probe: true, cutoff: Date.now() + 90_000});
     return;
   }
-  if(process.argv[2]==='--paid-activity-only'){
-    const pool=createPartnerReportPool({account:required('LOG_ACCOUNT'),password:required('LOG_PASSWORD'),size:2});
-    const ok=await recordPaidActivity(url=>pool.get(url),pool.get(new URL('list',BASE).href),now.slice(0,10),now);
-    if(!ok)process.exitCode=1;
-    return;
-  }
   if (process.env.DC_CLOSE_ENABLED !== 'true' || time < '23:54:00' || time > '23:59:35') {
     await main();
     return;
