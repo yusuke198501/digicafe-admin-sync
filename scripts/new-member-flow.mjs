@@ -60,11 +60,16 @@ function sameDayLogin(member,day){
  return member.login===day;
 }
 
+function retainedMember(member,day){
+ const seventhDay=addDays(member.registered,7);
+ return seventhDay<day&&Boolean(member.send&&member.send>=seventhDay&&member.send<=day);
+}
+
 export function memberLoginDetails(details,members,verified,day){
  const byId=new Map(members.map(member=>[member.id,member]));
  return details.map(detail=>{
   const member=byId.get(detail.id);
-  return {...detail,login:detail.login||member.login||'',loggedIn:sameDayLogin(member,day),verified:verified.has(detail.id)};
+  return {...detail,login:detail.login||member.login||'',loggedIn:sameDayLogin(member,day),verified:verified.has(detail.id),retained:retainedMember(member,day)};
  });
 }
 
@@ -81,7 +86,7 @@ export function cohortRows({from,to,observed,members,verified,payments,broadcast
  const hasBroadcast=day=>broadcast&&day.slice(0,7)===broadcast.month&&day<=broadcast.observed.slice(0,10);
  const observationDay=observed.slice(0,10);
  for(const member of members){
-  const {id,registered,send}=member;
+  const {id,registered}=member;
   const code=member.code??'';
   const day=byDate.get(registered);
   const covered=hasBroadcast(registered);
@@ -125,7 +130,7 @@ export function cohortRows({from,to,observed,members,verified,payments,broadcast
   const seventhDay=addDays(registered,7);
   if(seventhDay<observationDay){
    row[6]++;
-   if(send&&send>=seventhDay&&send<=observationDay)row[7]++;
+   if(retainedMember(member,observationDay))row[7]++;
   }
   day.set(code,row);
  }

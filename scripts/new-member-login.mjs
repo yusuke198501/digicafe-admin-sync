@@ -24,6 +24,24 @@ const validationFailures=new Map([
  ['会員明細を保存後に照合できませんでした。','member_details_readback'],
 ]);
 
+function loginByCode(details){
+ const days=new Map();
+ for(const member of details){
+  const codes=days.get(member.day)??new Map();
+  days.set(member.day,codes);
+  const groups=codes.get(member.code)??Array.from({length:4},()=>[0,0,0]);
+  codes.set(member.code,groups);
+  const add=([total,loggedIn,notLoggedIn])=>[
+   total+1,loggedIn+Number(member.loggedIn===true),notLoggedIn+Number(member.loggedIn===false),
+  ];
+  if(member.verified&&member.sent===true)groups[0]=add(groups[0]);
+  if(member.verified&&member.sent===false)groups[1]=add(groups[1]);
+  if(member.paid===true)groups[2]=add(groups[2]);
+  if(member.retained===true)groups[3]=add(groups[3]);
+ }
+ return days;
+}
+
 async function run(){
  const started=new Date(),day=jstTimestamp(started).slice(0,10),from=addDay(day,-30);
  const previousMonth=addDay(day.slice(0,7)+'-01',-1).slice(0,7)+'-01';
@@ -58,8 +76,9 @@ async function run(){
  const verified=new Set(parts.flatMap(part=>[...part.verified]));
  const recentVerified=new Set(recent.filter(member=>verified.has(member.id)).map(member=>member.id));
  const cohorts=cohortRows({from,to:day,observed,members:recent,verified:recentVerified,payments:null,broadcast:null});
+ const groups=loginByCode(parts.flatMap(part=>part.details));
  const values=[headers,...cohorts.map(([date,at,,raw])=>[date,at,JSON.stringify(JSON.parse(raw).map(row=>[
-  row[0],row[1]-row[2],row[12],row[13],row[2],row[14],row[15],
+  row[0],row[1]-row[2],row[12],row[13],row[2],row[14],row[15],...groups.get(date).get(row[0]),
  ]))])];
  const {data:meta}=await sheets.spreadsheets.get({spreadsheetId,fields:'sheets.properties(title)'});
  const range=`'${title}'!A1:C32`;
