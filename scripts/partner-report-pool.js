@@ -64,9 +64,9 @@ export function createReportPool({createSession,size=3,timeoutMs=90000,deadline=
  }};
 }
 
-export function createPartnerReportPool({account,password,deadline,log=event=>console.log(JSON.stringify({reportFetch:event}))}){
+export function createPartnerReportPool({account,password,deadline,size,log=event=>console.log(JSON.stringify({reportFetch:event}))}){
  const limit=deadline??Date.now()+225000;
- return createReportPool({deadline:limit,log,createSession:async timeout=>{
+ return createReportPool({deadline:limit,size,log,createSession:async timeout=>{
   const client=wrapper(axios.create({jar:new CookieJar(),timeout,headers:{'User-Agent':'Mozilla/5.0','Accept-Language':'ja-JP,ja;q=0.9'}}));
   // Login failures are reduced to fixed categories; never emit axios configs.
   try{

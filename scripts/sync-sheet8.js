@@ -34,6 +34,8 @@ import {collectDailyPoints,pointHistoryDates,pointReportUrl,saveDailyPoints} fro
 import {grossSalesHeader,saveGrossSales} from './gross-sales-snapshot.mjs';
 import { hourlyVoluntaryLeaves, fetchVoluntaryLeaves } from './voluntary-leaves.js';
 import { withSheetsQuotaRetry } from './sheets-quota-retry.mjs';
+import {closeJournalDirectory,closeMetricKeys,loadCloseMetrics,markCloseMetricsApplied,recordCloseMetric,replayCloseMetrics} from './close-metrics.mjs';
+import {setTimeout as delay} from 'node:timers/promises';
 
 const BASE = 'https://log.digicafe.jp/partner/';
 const SHEET = "'シート8'";
@@ -454,13 +456,70 @@ export async function readSnapshotIndex(values,spreadsheetId,headerRange){
   return {timestamps:index?.values??[],headers:headers?.values?.[0]??[]};
 }
 
+async function captureCloseMetrics(date, {probe = false, cutoff = Date.parse(date + 'T23:59:59.999+09:00') + 1} = {}) {
+  const directory = probe ? null : closeJournalDirectory();
+  const list = new URL('list', BASE);
+  const pool = createPartnerReportPool({
+    account: required('LOG_ACCOUNT'), password: required('LOG_PASSWORD'), size: 4, deadline: cutoff,
+  });
+  // Prepare independent authenticated sessions early so the four reports can start together.
+  const warmed = await Promise.allSettled(closeMetricKeys.map(() => pool.get(list.href)));
+  const form = warmed.find(result => result.status === 'fulfilled')?.value;
+  if (!form) throw Error('締め実績の会員検索画面を開けません。');
+  if (!probe) await delay(Math.max(0, cutoff - 38_000 - Date.now()));
+  const urlFor = (type, balance = false) => {
+    const url = new URL(list);
+    const query = memberQuery(form, date, type);
+    if (balance) {
+      query.set('is_paying', '0');
+      query.set('pt_start', '1');
+    }
+    url.search = query;
+    return url.href;
+  };
+  const reports = {
+    senders: async () => {
+      const html = await pool.get(urlFor('message_sent'));
+      const total = parseMembers(html);
+      let cohorts;
+      try { cohorts = parsePaidSenderCohorts(html, date, total); } catch {}
+      return {values: [total], cohorts};
+    },
+    logins: async () => ({values: [parseMembers(await pool.get(urlFor('login')))]}),
+    verified: async () => ({values: [parseRegistrationMetrics(await pool.get(registrationUrl(date)), date).ageVerifications]}),
+    balance: async () => ({values: parseMalePointBalance(await pool.get(urlFor('login', true)), date)}),
+  };
+  const collect = () => Promise.allSettled(closeMetricKeys.map(async key => {
+    const requestStarted = Date.now();
+    const observation = {...await reports[key](), observedAt: jstTimestamp()};
+    if (!probe && Date.now() >= cutoff) throw Error('締め時刻を過ぎた応答は採用できません。');
+    if (!probe) recordCloseMetric(directory, date, key, observation);
+    console.log(JSON.stringify({closeMetric: {date, key, ...observation, probe, elapsedMs: Date.now() - requestStarted}}));
+  }));
+  const result = await collect();
+  if (!probe && Date.now() < cutoff - 12_000) {
+    // Keep the earlier observations if a request in the final seconds cannot finish before midnight.
+    await delay(cutoff - 12_000 - Date.now());
+    await collect();
+  }
+  const saved = probe ? null : loadCloseMetrics(directory, date);
+  const missing = closeMetricKeys.filter((key, index) => probe ? result[index].status === 'rejected' : !saved?.metrics[key]);
+  if (missing.length) throw Error('締め実績の未取得項目 ' + missing.join(', '));
+}
+
 async function main() {
   const start = new Date(), actualTimestamp = jstTimestamp(start);
+  const expectedClose = finalSnapshotTimestamp(actualTimestamp);
+  const closeDirectory = process.env.DC_CLOSE_ENABLED === 'true' ? closeJournalDirectory() : null;
+  const protectedClose = closeDirectory ? loadCloseMetrics(closeDirectory, expectedClose.slice(0,10)) : null;
   const scheduledFinal = isFinalSnapshotRun(actualTimestamp);
   const retryFinal = isFinalSnapshotRetry(actualTimestamp);
-  const finalSnapshot = process.env.FINAL_PREVIOUS_DAY === 'true' || scheduledFinal || retryFinal;
+  // Keep retrying an outstanding close beyond midnight's first retries, outside the regular 30-minute slots.
+  const recoverProtectedClose = protectedClose && !protectedClose.applied && actualTimestamp.slice(11,16) >= '00:35'
+    && !fullCollectionDue(actualTimestamp);
+  const finalSnapshot = process.env.FINAL_PREVIOUS_DAY === 'true' || scheduledFinal || retryFinal || recoverProtectedClose;
   const lateFinal = finalSnapshot && !scheduledFinal;
-  const timestamp = finalSnapshot ? finalSnapshotTimestamp(actualTimestamp) : actualTimestamp, date = timestamp.slice(0,10);
+  const timestamp = finalSnapshot ? expectedClose : actualTimestamp, date = timestamp.slice(0,10);
   if (process.env.LEAVE_PROBE_ONLY === 'true') {
     console.log(JSON.stringify({leaveProbe:{timestamp,count:await fetchVoluntaryLeaves(timestamp)}}));
     return;
@@ -605,7 +664,11 @@ async function main() {
   const force=process.env.FORCE_FULL_COLLECTION==='true';
   const preloadHeaders=finalSnapshot||force||fullCollectionDue(timestamp);
   const {timestamps,headers}=await retryRead(()=>readSnapshotIndex(sheets.spreadsheets.values,spreadsheetId,preloadHeaders?headerRange:null));
-  if (lateFinal && timestamps.some(([stamp]) => stamp === timestamp)) {
+  if (finalSnapshot && timestamps.some(([stamp]) => stamp === timestamp)) {
+    if (protectedClose && !protectedClose.applied) {
+      await retryRead(()=>replayCloseMetrics(sheets.spreadsheets.values,spreadsheetId,timestamps,closeDirectory,protectedClose));
+      console.log(JSON.stringify({closeMetricsApplied:{date,metrics:protectedClose.metrics,mode:'replay'}}));
+    }
     console.log('前日の締め記録は取得済みです。');
     await saveGa4AtClose();
     return;
@@ -719,7 +782,7 @@ async function main() {
     url.search=cohortLoginQuery(html,date,previousMonth,true);
     return parseMembers(await partnerGet(url.href));
   },message=>console.warn(message),result=>acquisition.push({metric:['CS 入金履歴あり当月登録ログイン','CT 入金履歴あり前月登録ログイン'][i],...result})))):Promise.resolve(['','']);
-  let paidSenderCohorts=null;
+  let paidSenderCohorts=finalSnapshot?protectedClose?.metrics.senders?.cohorts??null:null;
   async function memberCount(type) {
     const html = await formHtml;
     if (!html) throw new Error('会員検索フォームがありません。');
@@ -752,8 +815,8 @@ async function main() {
   // form conditions and summary table instead. Never send credentials to it.
   const [[sent,received,broadcastSent,broadcastReceived],[senders],[logins],[payers,amount],[maleReceived,maleReceivers],[clicks],[registrations,ageVerifications],[currentDau,currentReceived],[priorDau,priorReceived],[currentCohortPayers,currentCohortAmount],[priorCohortPayers,priorCohortAmount],[todayDau,todayReceived]] = await Promise.all([
     collectMetric('B/C/H/I 送受信・同報',4,async()=>parseInteractions(await mailHtml)),
-    lateFinal?['']:collectMetric('D 送信ユーザー数',1,()=>memberCount('message_sent')),
-    lateFinal?['']:collectMetric('E ログイン数',1,()=>memberCount('login')),
+    finalSnapshot?['']:collectMetric('D 送信ユーザー数',1,()=>memberCount('message_sent')),
+    finalSnapshot?['']:collectMetric('E ログイン数',1,()=>memberCount('login')),
     collectMetric('F/G 入金者数・入金額',2,async()=>parsePayers(await ptHtml,date)),
     collectMetric('J/K 男性メール受信数・人数',2,async()=>{
       const response = await publicGet(maleReceiveUrl(date),'male received report');
@@ -764,9 +827,9 @@ async function main() {
       clicksByCode=summary.byCode;
       return [summary.clicks];
     }),
-    collectMetric('M 新規登録数 / Y 年確数',2,async()=>{
+    collectMetric(finalSnapshot?'M 新規登録数':'M 新規登録数 / Y 年確数',finalSnapshot?1:2,async()=>{
       const metrics = parseRegistrationMetrics(await partnerGet(registrationUrl(date)),date);
-      return [metrics.registrations,metrics.ageVerifications];
+      return finalSnapshot?[metrics.registrations]:[metrics.registrations,metrics.ageVerifications];
     }),
     collectMetric('N/O 当月DAU・受信数',2,async()=>parseCohortMail(await partnerGet(cohortMailUrl(date)))),
     collectMetric('R/S 2ヶ月目DAU・受信数',2,async()=>parseCohortMail(await partnerGet(cohortMailUrl(date,true)))),
@@ -807,8 +870,14 @@ async function main() {
   const row = lateFinal?snapshot:carryForwardZeros(snapshot,previous);
   if(lateFinal){
     if(process.env.PAYMENT_POINTS_EXTERNAL==='true')row[22]='';
-    // Cohort verification status may change after registration day.
-    row[24]='';
+  }
+  if(finalSnapshot){
+    // 直前の累計や翌日取得値で、保存した締め実績（0を含む）を上書きしない。
+    row[3]=protectedClose?.metrics.senders?.values[0]??'';
+    row[4]=protectedClose?.metrics.logins?.values[0]??'';
+    row[24]=protectedClose?.metrics.verified?.values[0]??'';
+    const missing=closeMetricKeys.filter(key=>!protectedClose?.metrics[key]);
+    if(missing.length)console.warn('::warning title=日次締め実績の未取得::'+timestamp+' '+missing.join(', '));
   }
   // Realtime is not cumulative: preserve genuine zero and never copy stale values.
   row.push(ga4ActiveUsers);
@@ -840,11 +909,11 @@ async function main() {
     catch { console.warn('WARNING: 男性ログイン付与Ptと消費Ptは未取得です。'); row.push('',''); }
   }
   // Balance is a current stock. The next-day final run cannot restore the previous 23:59 balance.
-  const pointBalanceEnabled=pointActivityEnabled&&!finalSnapshot&&await enablePointBalanceColumns(sheets,spreadsheetId,Math.max(87,gridWidth),loadedHeaders(87,89)).catch(()=>{
+  const pointBalanceEnabled=pointActivityEnabled&&(!finalSnapshot||!!protectedClose?.metrics.balance)&&await enablePointBalanceColumns(sheets,spreadsheetId,Math.max(87,gridWidth),loadedHeaders(87,89)).catch(()=>{
     console.warn('WARNING: 男性保有Ptの書き込み列を確認できません。');
     return false;
   });
-  if(pointBalanceEnabled)row.push(...pointBalance);
+  if(pointBalanceEnabled)row.push(...(finalSnapshot?protectedClose.metrics.balance.values:pointBalance));
   let gross;
   try{gross=parseGrossSales(await ptHtml,{iso:date});}
   catch(error){console.warn('WARNING: グロス売上は未取得です。 '+safeFetchFailure(error));}
@@ -881,6 +950,13 @@ async function main() {
     console.log(JSON.stringify({recentBoxUnreadSaved:{timestamp,boxesRecorded:unreadWindows.recent.filter(Number.isSafeInteger).length}}));
   }
   console.log(JSON.stringify({range,timestamp:row[0],fieldCount:row.length,boxFieldsAvailable:row.slice(33).map(v=>v!=='')}));
+  if(finalSnapshot&&protectedClose&&!protectedClose.applied){
+    try{
+      markCloseMetricsApplied(closeDirectory,protectedClose,read?.[0]);
+      console.log(JSON.stringify({closeMetricsApplied:{date,metrics:protectedClose.metrics,mode:'close'}}));
+    }
+    catch{console.warn('WARNING: 締め実績の一時保存を保持し、次回の処理で反映を再試行します。');}
+  }
   if(gross!==undefined)try{
     if(appendGross){
       if(read?.[0]?.[102]!==gross)throw Error('グロス売上の追記後の照合に失敗しました。');
@@ -933,7 +1009,9 @@ async function main() {
   if(failed.length)console.warn(`::warning title=シート8の一部取得失敗::${failed.map(r=>r.metric).join('、')} は新規取得できず、既存の補完ルールを適用しています。`);
   try{
     const rowIndex=Number(range.match(/!A(\d+):/)?.[1])-1;
-    if(Number.isSafeInteger(rowIndex)&&rowIndex>=1)await sheets.spreadsheets.batchUpdate({spreadsheetId,requestBody:{requests:[{updateCells:{start:{sheetId:1467610996,rowIndex,columnIndex:0},rows:[{values:[{note:acquisitionNote(timestamp,acquisition)}]}],fields:'note'}}]}});
+    const note=acquisitionNote(timestamp,acquisition)+(finalSnapshot&&protectedClose
+      ? '\n締め直前の取得時刻: '+Object.entries(protectedClose.metrics).map(([key,value])=>key+' '+value.observedAt.slice(11)).join('、'):'');
+    if(Number.isSafeInteger(rowIndex)&&rowIndex>=1)await sheets.spreadsheets.batchUpdate({spreadsheetId,requestBody:{requests:[{updateCells:{start:{sheetId:1467610996,rowIndex,columnIndex:0},rows:[{values:[{note}]}],fields:'note'}}]}});
   }catch{console.warn('WARNING: 取得状況メモの追記に失敗。実行ログを確認してください。記録値は保存済みです。');}
   if (finalSnapshot) await saveGa4AtClose();
   else if (Number.isSafeInteger(ga4ActiveUsers)) await recordGa4Snapshot(sheets,spreadsheetId,timestamp,ga4ActiveUsers);
@@ -946,4 +1024,21 @@ async function main() {
   try { await refreshAgeChart(sheets,spreadsheetId); } catch { console.warn('WARNING: 年確数グラフの系列確認を次回に持ち越します。記録は完了しています。'); }
   try { await refreshHistoricalForecast(sheets,spreadsheetId); } catch { console.warn('WARNING: 過去実績予測モデルの更新は次回に持ち越します。取得データは保存済みです。'); }
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main().catch(e => { console.error(e.message); process.exitCode = 1; });
+async function run() {
+  const now = jstTimestamp();
+  const time = now.slice(11);
+  if (process.argv[2] === '--close-probe') {
+    await captureCloseMetrics(now.slice(0,10), {probe: true, cutoff: Date.now() + 90_000});
+    return;
+  }
+  if (process.env.DC_CLOSE_ENABLED !== 'true' || time < '23:54:00' || time > '23:59:35') {
+    await main();
+    return;
+  }
+  const [usual, closing] = await Promise.allSettled([main(), captureCloseMetrics(now.slice(0,10))]);
+  if (closing.status === 'rejected') console.warn('::warning title=締め実績の取得::'+closing.reason.message);
+  if (usual.status === 'rejected') throw usual.reason;
+  if (closing.status === 'rejected') process.exitCode = 1;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) run().catch(e => { console.error(e.message); process.exitCode = 1; });
