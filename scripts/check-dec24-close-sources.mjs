@@ -12,6 +12,8 @@ async function checkMailDatabase(read) {
     'history_table',
   );
   console.log(JSON.stringify({historyColumns}));
+  const leaveFields = await read("SELECT COLUMN_NAME AS archive_field,DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA='digicafe' AND TABLE_NAME='leave_log' ORDER BY ORDINAL_POSITION", 'archive_field');
+  console.log(JSON.stringify({leaveFields}));
   const ledgerColumns = await read(
     "SELECT TABLE_NAME AS ledger_table,COLUMN_NAME,DATA_TYPE,COLUMN_KEY FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA='digicafe' AND TABLE_NAME IN ('payment','credit','point_log','member_point_histories','member_search','user_data','mail_data') ORDER BY TABLE_NAME,ORDINAL_POSITION LIMIT 350",
     'ledger_table',
@@ -27,7 +29,11 @@ async function checkMailDatabase(read) {
       "SELECT COUNT(*) AS male_senders,SUM(u.is_paying=1) AS paid_as_of_today,SUM(EXISTS(SELECT 1 FROM digicafe.payment p WHERE p.uid=u.uid AND p.pay>0 AND p.paydate<" + next + ")) AS paid_by_close FROM (SELECT DISTINCT m.SOUSHINN_UID FROM digicafe.mail_data m FORCE INDEX (SOUSHINN_DATE) WHERE m.SOUSHINN_DATE>='" + day + "' AND m.SOUSHINN_DATE<" + next + ") s STRAIGHT_JOIN digicafe.user_data u ON u.uid=s.SOUSHINN_UID AND u.sex=0",
       'male_senders',
     );
-    console.log(JSON.stringify({day, age, mail}));
+    const senderCrosscheck = await read(
+      "SELECT SUM(EXISTS(SELECT 1 FROM digicafe.mail_data n FORCE INDEX (SOUSHINN_UID_2) WHERE n.SOUSHINN_UID=u.uid AND n.SOUSHINN_DATE>=" + next + " AND n.SOUSHINN_DATE<DATE_ADD(" + next + ",INTERVAL 10 MINUTE))) AS next_midnight_10m,SUM(EXISTS(SELECT 1 FROM digicafe.mail_data n FORCE INDEX (SOUSHINN_UID_2) WHERE n.SOUSHINN_UID=u.uid AND n.SOUSHINN_DATE>=" + next + " AND n.SOUSHINN_DATE<DATE_ADD(" + next + ",INTERVAL 15 MINUTE))) AS next_midnight_15m FROM (SELECT DISTINCT m.SOUSHINN_UID FROM digicafe.mail_data m FORCE INDEX (SOUSHINN_DATE) WHERE m.SOUSHINN_DATE>='" + day + "' AND m.SOUSHINN_DATE<" + next + ") s STRAIGHT_JOIN digicafe.user_data u ON u.uid=s.SOUSHINN_UID AND u.sex=0 WHERE EXISTS(SELECT 1 FROM digicafe.payment p WHERE p.uid=u.uid AND p.pay>0 AND p.paydate<" + next + ")",
+      'next_midnight_10m',
+    );
+    console.log(JSON.stringify({day, age, mail, senderCrosscheck}));
   }
 }
 for (const [server, key] of roles) {
