@@ -165,6 +165,7 @@ jobs:
       - run: node --test scripts/gross-sales-snapshot.test.mjs scripts/receive-hours.test.mjs
       - run: node --test scripts/close-metrics.test.mjs
       - run: node --test scripts/sheet8-direct-queue.test.mjs
+      - run: node --test scripts/box-dispatch-chat.test.mjs
       - run: node scripts/sync-sheet8.js
         id: snapshot
         if: ${{ !inputs.retention_details_only && !inputs.user_analysis_only && !inputs.new_member_flow_only && !inputs.fetch_diagnostics && !inputs.payment_probe && !inputs.box_unread_probe && inputs.today_registration_probe_date == '' && inputs.registration_hours_range == '' && inputs.deposit_cohort_snapshot == '' }}
@@ -195,6 +196,13 @@ jobs:
         if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.snapshot.outcome != 'skipped' && !inputs.forecast_setup && !inputs.cohort_graph_setup && !inputs.box_activity_charts_only && !inputs.account_activity_only && !inputs.fetch_diagnostics && !inputs.ga4_probe && !inputs.leave_probe && !inputs.payment_probe }}
         continue-on-error: true
         run: node scripts/sheet8-direct-queue.mjs snapshot
+      - name: Notify changes to BOX dispatch in Google Chat
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.snapshot.outcome != 'skipped' && !inputs.full_snapshot && !inputs.final_previous_day && !inputs.forecast_setup && !inputs.cohort_graph_setup && !inputs.box_activity_charts_only && !inputs.account_activity_only && !inputs.fetch_diagnostics && !inputs.ga4_probe && !inputs.leave_probe && !inputs.payment_probe && inputs.receive_history_days == '' && inputs.point_history_range == '' && inputs.gross_sales_range == '' }}
+        continue-on-error: true
+        env:
+          SHEET8_SNAPSHOT_AT: ${{ steps.snapshot.outputs.snapshot_timestamp }}
+          DC_GOOGLE_CHAT_WEBHOOK_URL: ${{ secrets.DC_GOOGLE_CHAT_WEBHOOK_URL }}
+        run: node scripts/box-dispatch-chat.mjs
       - name: Record user retention and inactivity
         id: user_retention
         if: ${{ !inputs.new_member_flow_only && (inputs.retention_details_only || inputs.user_analysis_only || (!inputs.forecast_setup && !inputs.fetch_diagnostics && !inputs.final_previous_day && !inputs.cohort_graph_setup && !inputs.full_snapshot && inputs.today_registration_probe_date == '' && !inputs.account_activity_only && inputs.receive_history_days == '' && inputs.point_history_range == '' && inputs.gross_sales_range == '' && inputs.registration_hours_range == '' && inputs.deposit_cohort_snapshot == '' && !inputs.box_activity_charts_only && !inputs.box_unread_probe && !inputs.ga4_probe && !inputs.payment_probe && !inputs.leave_probe)) }}
