@@ -1,4 +1,5 @@
 import {pathToFileURL} from 'node:url';
+import {sheet8MirrorClient} from './site-sheet8-mirror.mjs';
 import {GOAL_SUMMARY_ID, REPORT_HOURS, formatGoalProgress, goalHistoryRows, goalsForDay, progressChecks} from './hourly-progress-alerts.mjs';
 
 const HOUR = 3_600_000;
@@ -193,11 +194,14 @@ async function readGoalAlerts(sheets, index, hourStamp, current) {
   return progressChecks(current, goals, history);
 }
 
-async function readSheet(hour, now, strictGoals) {
+async function googleValues() {
   const {google} = await import('googleapis');
   const credentials = JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON);
   const auth = new google.auth.GoogleAuth({credentials, scopes: ['https://www.googleapis.com/auth/spreadsheets.readonly']});
-  const sheets = google.sheets({version: 'v4', auth}).spreadsheets.values;
+  return google.sheets({version: 'v4', auth}).spreadsheets.values;
+}
+
+async function readSheet(sheets, hour, now, strictGoals) {
   const list = await sheets.get({spreadsheetId: SPREADSHEET_ID, range: SHEET + 'A2:A', valueRenderOption: 'UNFORMATTED_VALUE'});
   const index = list.data.values ?? [];
   const observations = selectObservations(index, hour, now);
@@ -257,8 +261,28 @@ async function main() {
   const {hour, mode} = reportRun(process.env, now);
   const sending = mode !== 'preview';
 
-  const {observations, current, previous, checks = [], boxes = [], previousBoxes = []} = await readSheet(hour, now, !sending)
+  const google = await googleValues();
+  const original = await readSheet(google,hour,now,!sending)
     .catch(() => { throw Error('シート8またはDC集計「総合」の読み取りと照合に失敗しました。'); });
+
+  let selected=original;
+  if(process.env.ACTIONS_ID_TOKEN_REQUEST_URL){
+    try{
+      const mirror=await sheet8MirrorClient(google);
+      const candidate=await readSheet(mirror,hour,now,!sending);
+      const render=result=>formatReport(hour,result.observations,result.current,result.previous,result.checks,result.boxes,result.previousBoxes);
+      if(!original.observations.current||!candidate.observations.current||
+        JSON.stringify(candidate.observations)!==JSON.stringify(original.observations)||render(candidate)!==render(original)){
+        console.warn('::warning::Sheet8 DB comparison did not match. Using the Sheets result.');
+      }else{
+        selected=candidate;
+        console.log('Sheet8 DB comparison matched the report values and posting text.');
+      }
+    }catch{
+      console.warn('::warning::Sheet8 DB comparison unavailable. Using the Sheets result.');
+    }
+  }
+  const {observations,current,previous,checks=[],boxes=[],previousBoxes=[]}=selected;
   const text = formatReport(hour, observations, current, previous, checks, boxes, previousBoxes);
   const priorBoxes = new Map(previousBoxes.map(box => [box.name, box]));
   console.log(JSON.stringify({mode, hour: jstTimestamp(hour),

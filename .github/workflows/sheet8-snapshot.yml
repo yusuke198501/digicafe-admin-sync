@@ -412,3 +412,23 @@ jobs:
           SALES_GOAL_AS_OF: ${{ needs.snapshot.outputs.snapshot_timestamp }}
           SALES_GOAL_CHECK: ${{ inputs.sales_goal_forecast_check }}
         run: node scripts/save-sales-goal-forecast.mjs
+
+  mirror-sheet8:
+    needs: snapshot
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.snapshot.result == 'success' && (needs.snapshot.outputs.snapshot_timestamp != '' || inputs.final_previous_day) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Save and verify the Sheet8 mirror
+        env:
+          SHEET8_SNAPSHOT_AT: ${{ needs.snapshot.outputs.snapshot_timestamp }}
+        run: node scripts/site-sheet8-mirror.mjs
