@@ -7,6 +7,11 @@ const roles = [
 const tables = /login|visit|auth|cert|ident|nenrei|kakunin|member|user|point|pay|charge|credit|summary|aggregate|history/i;
 const checkDates = ['2026-12-22', '2026-12-23', '2026-12-24'];
 async function checkMailDatabase(read) {
+  const historyColumns = await read(
+    "SELECT TABLE_NAME AS history_table,COLUMN_NAME,DATA_TYPE,COLUMN_KEY FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA='digicafe' AND LOWER(TABLE_NAME) REGEXP 'access|session|daily|log_|user.*del|del.*user|withdraw|quit|leave|taikai|removed|retire|suspend|ban|reject' AND (LOWER(COLUMN_NAME) REGEXP 'uid|member_id|created_at|lastlogin|login|send|sex|confirm|date|time|action|registered|paid|point|frm' OR ORDINAL_POSITION=1) ORDER BY TABLE_NAME,ORDINAL_POSITION LIMIT 350",
+    'history_table',
+  );
+  console.log(JSON.stringify({historyColumns}));
   const ledgerColumns = await read(
     "SELECT TABLE_NAME AS ledger_table,COLUMN_NAME,DATA_TYPE,COLUMN_KEY FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA='digicafe' AND TABLE_NAME IN ('payment','credit','point_log','member_point_histories','member_search','user_data','mail_data') ORDER BY TABLE_NAME,ORDINAL_POSITION LIMIT 350",
     'ledger_table',
@@ -19,7 +24,7 @@ async function checkMailDatabase(read) {
       'registered',
     );
     const mail = await read(
-      "SELECT COUNT(DISTINCT u.uid) AS male_senders,COUNT(DISTINCT IF(u.is_paying=1,u.uid,NULL)) AS paid_as_of_today FROM digicafe.mail_data m FORCE INDEX (SOUSHINN_DATE) STRAIGHT_JOIN digicafe.user_data u ON u.uid=m.SOUSHINN_UID AND u.sex=0 WHERE m.SOUSHINN_DATE>='" + day + "' AND m.SOUSHINN_DATE<" + next,
+      "SELECT COUNT(*) AS male_senders,SUM(u.is_paying=1) AS paid_as_of_today,SUM(EXISTS(SELECT 1 FROM digicafe.payment p WHERE p.uid=u.uid AND p.pay>0 AND p.paydate<" + next + ")) AS paid_by_close FROM (SELECT DISTINCT m.SOUSHINN_UID FROM digicafe.mail_data m FORCE INDEX (SOUSHINN_DATE) WHERE m.SOUSHINN_DATE>='" + day + "' AND m.SOUSHINN_DATE<" + next + ") s STRAIGHT_JOIN digicafe.user_data u ON u.uid=s.SOUSHINN_UID AND u.sex=0",
       'male_senders',
     );
     console.log(JSON.stringify({day, age, mail}));
