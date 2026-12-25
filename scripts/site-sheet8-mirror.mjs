@@ -5,7 +5,7 @@ const route='https://dc-operations-insight.dev-uf-4351.chatgpt.site/api/sheet8/a
 const sheet8="'シート8'!";
 const sourceId='1gsDZpoK1WZ4iZN4F8AqCdRw2EJotpixposi8KgIy4gU';
 
-async function workflowIdentity(){
+export async function workflowIdentity(){
  const provider=process.env.ACTIONS_ID_TOKEN_REQUEST_URL,token=process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
  if(!provider||!token)throw Error('missing_workflow_identity');
  const request=new URL(provider);
@@ -17,7 +17,7 @@ async function workflowIdentity(){
  return value;
 }
 
-async function requestMirror(token,body){
+export async function requestMirror(token,body){
  const response=await fetch(route,{method:'POST',redirect:'error',headers:{
   Authorization:'Bearer '+token,'Content-Type':'application/json',
  },body:JSON.stringify(body),signal:AbortSignal.timeout(30_000)});
