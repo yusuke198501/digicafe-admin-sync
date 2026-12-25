@@ -18,13 +18,22 @@ export async function saveFinalSnapshot(sheets,spreadsheetId,timestamps,row) {
   const width=Math.max(31,row.length);
   let n=width, endColumn="";
   while(n){n--;endColumn=String.fromCharCode(65+n%26)+endColumn;n=Math.floor(n/26);}
+  const range="'シート8'!A"+rowNumber+':'+endColumn+rowNumber;
   if(exact<0 && next>=0) {
+    const cells=row.map(value=>{
+      if(value==null)return {};
+      if(typeof value==='number')return {userEnteredValue:{numberValue:value}};
+      if(typeof value==='boolean')return {userEnteredValue:{boolValue:value}};
+      return {userEnteredValue:{stringValue:value}};
+    });
+    // Insert and set the timestamp together so an interrupted response cannot leave a blank row.
     await sheets.spreadsheets.batchUpdate({spreadsheetId,requestBody:{requests:[
       {insertDimension:{range:{sheetId,dimension:'ROWS',startIndex:rowNumber-1,endIndex:rowNumber},inheritFromBefore:true}},
-      {copyPaste:{source:{sheetId,startRowIndex:rowNumber-2,endRowIndex:rowNumber-1,startColumnIndex:0,endColumnIndex:width},destination:{sheetId,startRowIndex:rowNumber-1,endRowIndex:rowNumber,startColumnIndex:0,endColumnIndex:width},pasteType:'PASTE_FORMAT'}}
+      {copyPaste:{source:{sheetId,startRowIndex:rowNumber-2,endRowIndex:rowNumber-1,startColumnIndex:0,endColumnIndex:width},destination:{sheetId,startRowIndex:rowNumber-1,endRowIndex:rowNumber,startColumnIndex:0,endColumnIndex:width},pasteType:'PASTE_FORMAT'}},
+      {updateCells:{start:{sheetId,rowIndex:rowNumber-1,columnIndex:0},rows:[{values:cells}],fields:'userEnteredValue'}},
     ]}});
+    return {data:{updates:{updatedRange:range}}};
   }
-  const range="'シート8'!A"+rowNumber+':'+endColumn+rowNumber;
   const saved=await sheets.spreadsheets.values.update({
     spreadsheetId,range,valueInputOption:'RAW',includeValuesInResponse:true,responseValueRenderOption:'UNFORMATTED_VALUE',
     requestBody:{values:[row]},
