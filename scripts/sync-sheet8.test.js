@@ -192,6 +192,14 @@ test('same-day registration billing filters both dates and rejects a monthly res
   assert.deepEqual(parseCohortSales(salesFixture(date,'today'),date,'today'),[5,30000]);
   assert.throws(()=>parseCohortSales(salesFixture(date),date,'today'),/検索期間/);
 });
+test('records zero when the validated same-day billing report has blank totals for both count and amount',()=>{
+  const date='2026-12-25';
+  const blankAll=html=>html.replaceAll(/<td>(?:10,000|20,000|30,000|[235])<\/td>/g,'<td></td>');
+  const verified=blankAll(salesFixture(date,'today'));
+  assert.deepEqual(parseCohortSales(verified,date,'today'),[0,0]);
+  assert.throws(()=>parseCohortSales(verified.replace('name="reg_end" value="2026-12-25"','name="reg_end" value="2026-12-24"'),date,'today'),/検索期間/);
+  assert.throws(()=>parseCohortSales(verified.replace('<td>人</td><td></td><td></td><td></td>','<td>人</td><td>1</td><td></td><td>1</td>'),date,'today'),/一致/);
+});
 test('month-to-date billing covers the entire month to the selected day',()=>{
   const date='2026-12-07',scope='monthToDate';
   const params=new URL(cohortSalesUrl(date,scope)).searchParams;

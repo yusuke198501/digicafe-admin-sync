@@ -355,7 +355,8 @@ export function cohortSalesUrl(date, scope = false, frm = '') {
   return url.href;
 }
 export function parseCohortSales(html, date, scope = false, frm = '') {
-  return parseCohortSalesReport(html,new URL(cohortSalesUrl(date, scope, frm)).searchParams,{allowBlank:!!frm});
+  // The verified same-day registration report returns two empty total rows on a zero-payment day.
+  return parseCohortSalesReport(html,new URL(cohortSalesUrl(date, scope, frm)).searchParams,{allowBlank:scope==='today'||Boolean(frm)});
 }
 export function parseCohortSalesReport(html, expected, {allowBlank=false,unfilteredRegistration=false}={}){
   const $ = cheerio.load(html);
