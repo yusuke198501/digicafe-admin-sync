@@ -5,6 +5,26 @@ const roles = [
   [2, 'DC_MAIL_DETAIL_MYSQL'],
 ];
 const tables = /login|visit|auth|cert|ident|nenrei|kakunin|member|user|point|pay|charge|credit|summary|aggregate|history/i;
+const checkDates = ['2026-12-22', '2026-12-23', '2026-12-24'];
+async function checkMailDatabase(read) {
+  const ledgerColumns = await read(
+    "SELECT TABLE_NAME AS ledger_table,COLUMN_NAME,DATA_TYPE,COLUMN_KEY FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA='digicafe' AND TABLE_NAME IN ('payment','credit','point_log','member_point_histories','member_search','user_data','mail_data') ORDER BY TABLE_NAME,ORDINAL_POSITION LIMIT 350",
+    'ledger_table',
+  );
+  console.log(JSON.stringify({ledgerColumns: ledgerColumns.filter(([table, column]) => !['user_data', 'mail_data'].includes(table) || /uid|payment|paying|sex|created|login|point|send|status|soushinn|jushinn/i.test(column))}));
+  for (const day of checkDates) {
+    const next = "DATE_ADD('" + day + "', INTERVAL 1 DAY)";
+    const age = await read(
+      "SELECT COUNT(DISTINCT u.uid) AS registered,COUNT(DISTINCT IF(u.is_confirmed_identity=1,u.uid,NULL)) AS verified_now,COUNT(DISTINCT IF(i.created_at<" + next + ",u.uid,NULL)) AS verified_by_close,COUNT(DISTINCT IF(i.created_at<" + next + " AND i.created_at<='" + day + " 23:30:59',u.uid,NULL)) AS verified_by_2330 FROM digicafe.user_data u LEFT JOIN digicafe.identity_confirmation i ON i.member_id=u.uid WHERE u.sex=0 AND u.created_at>='" + day + "' AND u.created_at<" + next,
+      'registered',
+    );
+    const mail = await read(
+      "SELECT COUNT(DISTINCT u.uid) AS male_senders,COUNT(DISTINCT IF(u.is_paying=1,u.uid,NULL)) AS paid_as_of_today FROM digicafe.mail_data m FORCE INDEX (SOUSHINN_DATE) STRAIGHT_JOIN digicafe.user_data u ON u.uid=m.SOUSHINN_UID AND u.sex=0 WHERE m.SOUSHINN_DATE>='" + day + "' AND m.SOUSHINN_DATE<" + next,
+      'male_senders',
+    );
+    console.log(JSON.stringify({day, age, mail}));
+  }
+}
 for (const [server, key] of roles) {
   try {
     const read = await openReader(server, process.env[key + '_USER'], process.env[key + '_PASSWORD']);
@@ -23,6 +43,7 @@ for (const [server, key] of roles) {
       'source_table',
     );
     console.log(JSON.stringify({server, columns}));
+    if (server === 2) await checkMailDatabase(read);
   } catch (error) {
     console.warn(JSON.stringify({server, status: /^[a-z0-9_]+$/.test(error.message) ? error.message : error.name}));
   }
