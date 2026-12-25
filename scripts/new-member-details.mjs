@@ -68,10 +68,12 @@ export function memberDetailsGrid(details,from,to,observed,kind='verified'){
   if(kind==='broadcast')row.push('',member.replied,member.verified);
   if(kind==='payment')row.push('',member.paymentFrequency);
   if(kind==='login'||kind==='login-live'||kind==='retention')row.push('',member.loggedIn??'',member.verified);
+  if(kind==='login-live')row.push(member.retained);
   group.push(row);
  }
  const columns=kind==='broadcast'?[...headers.slice(0,7),'同報受信人数','同報返信','年齢確認済み']:
   kind==='verified'?headers:kind==='payment'?[...headers.slice(0,7),'会員数','課金回数区分']:[...headers.slice(0,7),'会員数','当日ログイン','年齢確認済み'];
+ if(kind==='login-live')columns.push('定着済み');
  return [columns,...[...groups].flatMap(([day,members])=>{
   const marker=[day,observed,'','','','','',members.length];
   if(kind==='broadcast')marker.push('',true);
@@ -90,9 +92,10 @@ export async function writeMemberDetails(sheets,book,details,from,to,observed,ki
  const {data:meta}=await sheets.spreadsheets.get({spreadsheetId:book,fields:'sheets(properties(sheetId,title,gridProperties))'});
  const tab=meta.sheets?.find(sheet=>sheet.properties.title===title)?.properties;
  const sheetId=tab?.sheetId??Number(({verified:'18',broadcast:'21',login:'22','login-live':'23',retention:'24',payment:'25'})[kind]+month.replace('-',''));
- const currentLastColumn=kind==='broadcast'&&tab?.gridProperties.columnCount<columns.length?'I':lastColumn;
+ const currentLastColumn=tab?String.fromCharCode(64+Math.min(tab.gridProperties.columnCount,columns.length)):lastColumn;
  const prior=tab?(await sheets.spreadsheets.values.get({spreadsheetId:book,range:`'${title}'!A1:${currentLastColumn}${tab.gridProperties.rowCount}`,valueRenderOption:'UNFORMATTED_VALUE'})).data.values??[]:[];
- if(prior.length&&!columns.every((header,index)=>prior[0]?.[index]===header||(kind==='broadcast'&&index===9&&prior[0]?.[index]===undefined)))
+ if(prior.length&&!columns.every((header,index)=>prior[0]?.[index]===header||
+  ((kind==='broadcast'&&index===9||kind==='login-live'&&index===10)&&prior[0]?.[index]===undefined)))
   throw Error('会員明細の保存先を確認できません。');
  if(prior.some(row=>row[0]>=from&&row[0]<=to&&row[1]>observed))throw Error('取得済みの会員明細の方が新しい状態です。');
  const rows=[columns,...[...prior.slice(1).filter(row=>row[0]<from||row[0]>to),...grid.slice(1)].sort((a,b)=>a[0].localeCompare(b[0]))];
