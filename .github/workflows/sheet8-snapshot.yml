@@ -199,6 +199,7 @@ jobs:
       - name: Notify changes to BOX dispatch in Google Chat
         if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.snapshot.outcome != 'skipped' && !inputs.full_snapshot && !inputs.final_previous_day && !inputs.forecast_setup && !inputs.cohort_graph_setup && !inputs.box_activity_charts_only && !inputs.account_activity_only && !inputs.fetch_diagnostics && !inputs.ga4_probe && !inputs.leave_probe && !inputs.payment_probe && inputs.receive_history_days == '' && inputs.point_history_range == '' && inputs.gross_sales_range == '' }}
         continue-on-error: true
+        timeout-minutes: 1
         env:
           SHEET8_SNAPSHOT_AT: ${{ steps.snapshot.outputs.snapshot_timestamp }}
           DC_GOOGLE_CHAT_WEBHOOK_URL: ${{ secrets.DC_GOOGLE_CHAT_WEBHOOK_URL }}
