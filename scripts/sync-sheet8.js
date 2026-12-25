@@ -489,14 +489,21 @@ async function captureCloseMetrics(date, {probe = false, cutoff = Date.parse(dat
     verified: async () => ({values: [parseRegistrationMetrics(await pool.get(registrationUrl(date)), date).ageVerifications]}),
     balance: async () => ({values: parseMalePointBalance(await pool.get(urlFor('login', true)), date)}),
   };
-  const result = await Promise.allSettled(closeMetricKeys.map(async key => {
+  const collect = () => Promise.allSettled(closeMetricKeys.map(async key => {
     const requestStarted = Date.now();
     const observation = {...await reports[key](), observedAt: jstTimestamp()};
     if (!probe && Date.now() >= cutoff) throw Error('締め時刻を過ぎた応答は採用できません。');
     if (!probe) recordCloseMetric(directory, date, key, observation);
     console.log(JSON.stringify({closeMetric: {date, key, ...observation, probe, elapsedMs: Date.now() - requestStarted}}));
   }));
-  const missing = closeMetricKeys.filter((key, index) => result[index].status === 'rejected');
+  const result = await collect();
+  if (!probe && Date.now() < cutoff - 12_000) {
+    // Keep the earlier observations if a request in the final seconds cannot finish before midnight.
+    await delay(cutoff - 12_000 - Date.now());
+    await collect();
+  }
+  const saved = probe ? null : loadCloseMetrics(directory, date);
+  const missing = closeMetricKeys.filter((key, index) => probe ? result[index].status === 'rejected' : !saved?.metrics[key]);
   if (missing.length) throw Error('締め実績の未取得項目 ' + missing.join(', '));
 }
 
