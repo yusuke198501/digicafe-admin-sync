@@ -46,7 +46,7 @@ jobs:
           DC_MAIL_DETAIL_MYSQL_PASSWORD: ${{ secrets.DC_MAIL_DETAIL_MYSQL_PASSWORD }}
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           REPLY24_DAY: ${{ inputs.report_date }}
-        run: node scripts/daily-reply-within-24h.mjs
+        run: node scripts/check-dec24-close-sources.mjs
   member-mail:
     if: ${{ github.event_name == 'schedule' || inputs.member_mail_only }}
     runs-on: [self-hosted, Windows, X64, UF-0049]
