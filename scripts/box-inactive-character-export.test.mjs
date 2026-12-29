@@ -28,3 +28,18 @@ test('includes the exact 14-day cutoff and separates unknown or missing receipts
  });
  await assert.rejects(collectBoxInactiveExport(ops,async()=>[]),/box_inactive_receipts_incomplete/);
 });
+
+test('processes more than 3000 characters in bounded pages',async()=>{
+ const total=3201;
+ const stamp='2026-12-29 12:00:00';
+ const ops=async(sql,marker)=>{
+  if(marker==='observed_at')return [[stamp,String(total)]];
+  if(!sql.includes("group_name='A'"))return [];
+  const [,last,limit]=sql.match(/uid>(\d+) ORDER BY uid LIMIT (\d+)/);
+  return Array.from({length:Math.min(Number(limit),total-Number(last))},(_,i)=>[String(Number(last)+i+1)]);
+ };
+ const mail=async sql=>[...sql.matchAll(/SELECT (\d+) AS character_id/g)].map(([,id])=>[id,`${stamp}|user`]);
+ assert.deepEqual(await collectBoxInactiveExport(ops,mail),{
+  observedAt:stamp,boxCount:total,missingReceiveCount:0,uncertainCount:0,rows:[],
+ });
+});

@@ -2,7 +2,8 @@ import {pathToFileURL} from 'node:url';
 import {requestMirror,workflowIdentity} from './site-sheet8-mirror.mjs';
 
 const boxes=['A','B','E'];
-const pageSize=120;
+// The read-only export interface delivers at most 400 records per page.
+const pageSize=250;
 const dayMs=86_400_000;
 const validId=value=>typeof value==='string'&&/^[1-9]\d{0,9}$/.test(value);
 
@@ -64,10 +65,10 @@ async function latestReceipts(mail,ids,observedAt,observed){
 
 export async function collectBoxInactiveExport(ops,mail){
  const [[observedAt,rawTotal]]=(await ops(
-  "SELECT DATE_FORMAT(NOW(),'%Y-%m-%d %H:%i:%s') AS observed_at, COUNT(*) AS box_total "+
+  "SELECT DATE_FORMAT(NOW(),'%Y-%m-%d %H:%i:%s') AS observed_at, CAST(COUNT(*) AS CHAR) AS box_total "+
   "FROM digicafe.user_data WHERE group_name IN ('A','B','E')",'observed_at'));
  const observed=parseTime(observedAt),boxCount=Number(rawTotal);
- if(!/^\d+$/.test(rawTotal)||!Number.isSafeInteger(boxCount)||boxCount>3000)throw Error('invalid_box_inactive_count');
+ if(!/^\d+$/.test(rawTotal)||!Number.isSafeInteger(boxCount))throw Error('invalid_box_inactive_count');
  const members=await readCharacters(ops,boxCount),ids=[...members.keys()];
  const rows=[];
  let missingReceiveCount=0,uncertainCount=0;
