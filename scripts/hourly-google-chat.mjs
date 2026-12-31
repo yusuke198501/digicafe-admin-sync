@@ -182,10 +182,10 @@ function ensureSnapshot(row, observation) {
 }
 
 async function readGoalAlerts(sheets, index, hourStamp, current) {
-  const daily = await sheets.get({spreadsheetId: GOAL_SUMMARY_ID, range: "'総合'!A1:AH40", valueRenderOption: 'UNFORMATTED_VALUE'});
+  const daily = await sheets.get({spreadsheetId: GOAL_SUMMARY_ID, range: "'総合'!1:40", valueRenderOption: 'UNFORMATTED_VALUE'});
   const goals = goalsForDay(daily.data.values ?? [], hourStamp.slice(0, 10));
   const pairs = goalHistoryRows(index, hourStamp);
-  if (!goals || !pairs.length) return [];
+  if (!goals?.size || !pairs.length) return [];
   const observations = pairs.flatMap(({checkpoint, final}) => [checkpoint, final]);
   const ranges = observations.map(({row}) => `${SHEET}A${row}:CY${row}`);
   const values = await sheets.batchGet({spreadsheetId: SPREADSHEET_ID, ranges, valueRenderOption: 'UNFORMATTED_VALUE'});
