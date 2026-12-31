@@ -18,19 +18,26 @@ test('uses up to eight preceding same weekdays with both the checkpoint and clos
     [true, false, true, true, false, true, true, false]);
 });
 
-test('reads the date-specific goals, and detects a wrong month or moved target header', () => {
-  const headings = Object.assign([], {0: '26年12月', 1: 'サイト売上', 7: 'KPI(男性メッセージ送信数)', 33: '男性登録'});
-  const headers = Object.assign([], {1: '目標', 7: '目標', 33: '目標'});
-  const goal = Object.assign([], {0: 46379, 1: 1166000, 7: 3560, 33: 110});
+test('reads daily goals from paired headings even when columns move', () => {
+  const sales = 'サイト売上', kpi = 'KPI(男性メッセージ送信数)', registrations = '男性登録';
+  const headings = Object.assign([], {0: '26年12月', 6: sales, 7: kpi, 33: '認証登録率', 34: registrations, 35: registrations});
+  const headers = Object.assign([], {6: '目標', 7: '目標', 33: '目標', 34: '結果', 35: '目標'});
+  const goal = Object.assign([], {0: 46379, 6: 1166000, 7: 3560, 33: 0.6, 34: 88, 35: 110});
   const grid = [headings, headers, [], [], goal];
-  assert.equal(goalsForDay(grid, day), goal);
+  const expected = new Map([[sales, 1166000], [kpi, 3560], [registrations, 110]]);
+  assert.deepEqual(goalsForDay(grid, day), expected);
   assert.equal(goalsForDay(grid, '2027-01-01'), null);
+  assert.equal(goalsForDay(grid, '2026-12-24'), null);
   headings[7] = 'UF KPI(メッセージ受信数)';
-  assert.throws(() => goalsForDay(grid, day), /目標列/);
+  expected.delete(kpi);
+  assert.deepEqual(goalsForDay(grid, day), expected);
+  headers[34] = '目標';
+  expected.delete(registrations);
+  assert.deepEqual(goalsForDay(grid, day), expected);
 });
 
 test('scales daily goals and marks exactly 80% and exactly 100% at the correct boundaries', () => {
-  const goals = Object.assign([], {1: 1000, 7: 400, 33: 100});
+  const goals = new Map([['サイト売上', 1000], ['KPI(男性メッセージ送信数)', 400], ['男性登録', 100]]);
   const history = [
     [observation({sales: 240, kpi: 300, registrations: 7}), observation({sales: 600, kpi: 600, registrations: 20})],
     [observation({sales: 600, kpi: 100}), observation({sales: 1000, kpi: 200, registrations: 40})],

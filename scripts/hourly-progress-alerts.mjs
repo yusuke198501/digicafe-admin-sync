@@ -5,9 +5,9 @@ const CHECKPOINTS = REPORT_HOURS.map(hour => String(hour).padStart(2, '0') + ':0
 
 export const GOAL_SUMMARY_ID = '1ZRmMQTiTcYR8aWsbF_ZnPccnILKhjEXW9zgqPgHgzik';
 const metrics = [
-  {label: 'グロス売上', unit: '円', actual: 102, goal: 1, header: 'サイト売上'},
-  {label: 'KPI（男性メッセージ送信数）', unit: '通', actual: 26, goal: 7, header: 'KPI(男性メッセージ送信数)'},
-  {label: '男性新規登録', unit: '人', actual: 12, goal: 33, header: '男性登録'},
+  {label: 'グロス売上', unit: '円', actual: 102, header: 'サイト売上'},
+  {label: 'KPI（男性メッセージ送信数）', unit: '通', actual: 26, header: 'KPI(男性メッセージ送信数)'},
+  {label: '男性新規登録', unit: '人', actual: 12, header: '男性登録'},
 ];
 
 const count = value => Number.isSafeInteger(value) && value >= 0;
@@ -38,18 +38,21 @@ export function goalsForDay(grid, day) {
   const [year, month] = day.split('-').map(Number);
   const monthLabel = String(grid[0]?.[0] ?? '').match(/^(\d{2}|\d{4})年\s*(\d{1,2})月$/);
   if (!monthLabel || Number(monthLabel[1]) % 100 !== year % 100 || Number(monthLabel[2]) !== month) return null;
-  if (metrics.some(({goal, header}) => grid[0][goal] !== header || grid[1]?.[goal] !== '目標')) {
-    throw Error('DC集計「総合」の目標列を確認できません。');
-  }
   const daySerial = (Date.parse(day + 'T00:00:00Z') - Date.UTC(1899, 11, 30)) / DAY_MS;
-  return grid.slice(4).find(row => row[0] === daySerial) ?? null;
+  const daily = grid.slice(4).find(row => row[0] === daySerial);
+  if (!daily) return null;
+  return new Map(metrics.flatMap(({header}) => {
+    const columns = grid[0].flatMap((value, column) =>
+      String(value ?? '').trim() === header && String(grid[1]?.[column] ?? '').trim() === '目標' ? [column] : []);
+    return columns.length === 1 ? [[header, daily[columns[0]]]] : [];
+  }));
 }
 
 export function progressChecks(current, goals, history) {
   if (!goals) return [];
-  return metrics.flatMap(({label, unit, actual: column, goal: goalColumn}) => {
+  return metrics.flatMap(({label, unit, actual: column, header}) => {
     const actual = current[column];
-    const dailyGoal = goals[goalColumn];
+    const dailyGoal = goals.get(header);
     if (!count(actual) || !count(dailyGoal) || dailyGoal === 0) return [];
     const ratios = history.flatMap(([checkpoint, final]) => {
       const start = checkpoint[column];
